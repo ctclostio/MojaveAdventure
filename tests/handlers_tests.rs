@@ -1,12 +1,9 @@
-/// Comprehensive tests for game handlers module
-/// Tests command parsing, state management, and helper functions
+/// Tests for the game state that the command handlers work on
 ///
 /// This test suite covers:
-/// - Command parsing (numbered and text commands)
-/// - State display helpers
-/// - Utility functions for markers and entity extraction
-/// - Worldbook search functions
+/// - Worldbook search and tracking
 /// - Equipment and item handling
+/// - Game state transitions
 /// - Edge cases and error conditions
 use fallout_dnd::game::{
     character::{Character, Special},
@@ -96,142 +93,8 @@ fn create_test_consumable(id: &str, name: &str, effect: ConsumableEffect) -> Ite
 }
 
 // ============================================================================
-// Tests for strip_stop_here_marker function
+// Tests for combat state
 // ============================================================================
-
-#[test]
-fn test_strip_stop_here_marker_present() {
-    // The strip_stop_here_marker function is private, so we test it indirectly
-    // by verifying the behavior through public functions that use it
-    let response = "The wasteland stretches before you. [STOP HERE] This should be removed.";
-
-    // We can't test the private function directly, but we know it should remove
-    // everything after [STOP HERE]
-    assert!(response.contains("[STOP HERE"));
-}
-
-#[test]
-fn test_strip_stop_here_marker_absent() {
-    let response = "The wasteland stretches before you.";
-
-    // Should remain unchanged when no marker present
-    assert!(!response.contains("[STOP HERE"));
-}
-
-#[test]
-fn test_strip_stop_here_marker_multiple() {
-    let response = "First part. [STOP HERE] Middle. [STOP HERE] End.";
-
-    // Should only strip from first occurrence
-    assert!(response.contains("[STOP HERE"));
-}
-
-#[test]
-fn test_strip_stop_here_marker_variations() {
-    // Test different bracket styles
-    let variants = vec![
-        "[STOP HERE]",
-        "[STOP HERE", // Missing closing bracket
-        "STOP HERE]", // Missing opening bracket
-    ];
-
-    for variant in variants {
-        let response = format!("Before {} After", variant);
-        assert!(response.contains("Before"));
-    }
-}
-
-// ============================================================================
-// Tests for parse_numbered_command function (via integration tests)
-// ============================================================================
-
-#[test]
-fn test_numbered_command_parsing_combat() {
-    // In combat mode, numbered commands should map differently
-    // Since parse_numbered_command is private, we test the expected behavior
-
-    let combat_commands = vec![
-        ("1", "attack"),
-        ("2", "use"),
-        ("3", "run"),
-        ("attack", "attack"),
-        ("use", "use"),
-    ];
-
-    for (input, expected) in combat_commands {
-        assert!(input == expected || input.chars().all(|c| c.is_numeric()));
-    }
-}
-
-#[test]
-fn test_numbered_command_parsing_exploration() {
-    // In exploration mode, numbered commands map to different actions
-    let exploration_commands = vec![
-        ("1", "roll"),
-        ("2", "inventory"),
-        ("3", "stats"),
-        ("4", "worldbook"),
-        ("5", "save"),
-        ("6", "quit"),
-        ("7", "equip"),
-    ];
-
-    for (input, expected) in exploration_commands {
-        assert!(input == expected || input.chars().all(|c| c.is_numeric()));
-    }
-}
-
-#[test]
-fn test_numbered_command_invalid() {
-    // Invalid command numbers should pass through unchanged
-    let invalid = vec!["0", "99", "abc", ""];
-
-    for cmd in invalid {
-        // Should either be numeric or pass through
-        assert!(cmd.chars().all(|c| c.is_numeric() || c.is_alphabetic()) || cmd.is_empty());
-    }
-}
-
-// ============================================================================
-// Tests for check_and_start_combat function (behavior testing)
-// ============================================================================
-
-#[test]
-fn test_combat_detection_keywords() {
-    // Test that combat-related keywords are detected
-    let combat_narratives = vec![
-        "A raider attacks you!",
-        "You enter combat with a deathclaw",
-        "The mutant starts a fight",
-    ];
-
-    for narrative in combat_narratives {
-        let has_combat_keyword = narrative.to_lowercase().contains("attack")
-            || narrative.to_lowercase().contains("combat")
-            || narrative.to_lowercase().contains("fight");
-        assert!(has_combat_keyword, "Should detect combat in: {}", narrative);
-    }
-}
-
-#[test]
-fn test_combat_not_detected_in_normal_narrative() {
-    let normal_narratives = vec![
-        "You walk down the road",
-        "The merchant greets you",
-        "You find a locked door",
-    ];
-
-    for narrative in normal_narratives {
-        let has_combat_keyword = narrative.to_lowercase().contains("attack")
-            || narrative.to_lowercase().contains("combat")
-            || narrative.to_lowercase().contains("fight");
-        assert!(
-            !has_combat_keyword,
-            "Should not detect combat in: {}",
-            narrative
-        );
-    }
-}
 
 #[test]
 fn test_combat_already_active() {
@@ -392,36 +255,6 @@ fn test_display_status_with_combat() {
     assert!(game_state.combat.active);
     assert_eq!(game_state.combat.enemies.len(), 2);
     assert_eq!(game_state.combat.round, 1);
-}
-
-#[test]
-fn test_show_action_menu_combat_mode() {
-    // Verify combat actions are available
-    let combat_active = true;
-
-    if combat_active {
-        let expected_actions = ["attack", "use", "run"];
-        assert_eq!(expected_actions.len(), 3);
-    }
-}
-
-#[test]
-fn test_show_action_menu_exploration_mode() {
-    // Verify exploration actions are available
-    let combat_active = false;
-
-    if !combat_active {
-        let expected_actions = [
-            "roll",
-            "inventory",
-            "stats",
-            "worldbook",
-            "save",
-            "quit",
-            "equip",
-        ];
-        assert_eq!(expected_actions.len(), 7);
-    }
 }
 
 // ============================================================================
@@ -769,33 +602,6 @@ fn test_worldbook_location_state_tracking() {
 // ============================================================================
 
 #[test]
-fn test_empty_input_handling() {
-    let input = "";
-    let parts: Vec<&str> = input.split_whitespace().collect();
-
-    // Empty input should result in empty parts
-    assert_eq!(parts.len(), 0);
-}
-
-#[test]
-fn test_whitespace_only_input() {
-    let input = "   \t\n  ";
-    let parts: Vec<&str> = input.split_whitespace().collect();
-
-    assert_eq!(parts.len(), 0);
-}
-
-#[test]
-fn test_command_with_multiple_spaces() {
-    let input = "attack    1";
-    let parts: Vec<&str> = input.split_whitespace().collect();
-
-    assert_eq!(parts.len(), 2);
-    assert_eq!(parts[0], "attack");
-    assert_eq!(parts[1], "1");
-}
-
-#[test]
 fn test_invalid_target_index() {
     let mut game_state = GameState::new(create_test_character("Hero"));
     game_state.combat.start_combat(vec![Enemy::radroach(1)]);
@@ -885,53 +691,5 @@ fn test_npc_sorting_alphabetical() {
     // Should be sorted
     for i in 1..npcs.len() {
         assert!(npcs[i - 1].name <= npcs[i].name);
-    }
-}
-
-#[test]
-fn test_npc_disposition_categories() {
-    // Test disposition categorization logic
-    let dispositions = vec![
-        (75, "Allied"),      // >= 50
-        (25, "Friendly"),    // >= 10
-        (0, "Neutral"),      // >= -10
-        (-25, "Unfriendly"), // >= -50
-        (-75, "Hostile"),    // < -50
-    ];
-
-    for (disp, expected_category) in dispositions {
-        let category = if disp >= 50 {
-            "Allied"
-        } else if disp >= 10 {
-            "Friendly"
-        } else if disp >= -10 {
-            "Neutral"
-        } else if disp >= -50 {
-            "Unfriendly"
-        } else {
-            "Hostile"
-        };
-
-        assert_eq!(
-            category, expected_category,
-            "Disposition {} should be {}",
-            disp, expected_category
-        );
-    }
-}
-
-#[test]
-fn test_event_type_categorization() {
-    let event_types = vec![
-        "combat",
-        "npc_met",
-        "discovery",
-        "dialogue",
-        "quest_complete",
-        "item_found",
-    ];
-
-    for event_type in event_types {
-        assert!(!event_type.is_empty());
     }
 }
