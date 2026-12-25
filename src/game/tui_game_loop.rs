@@ -725,6 +725,14 @@ fn handle_combat_command(app: &mut App, input: &str) -> Option<anyhow::Result<()
                                     damage, enemy_name, xp_reward
                                 ));
                             }
+
+                            if app.game_state.character.can_level_up() {
+                                app.game_state.character.level_up();
+                                app.add_combat_message(format!(
+                                    "⭐ LEVEL UP! You are now level {}! Max HP: {}",
+                                    app.game_state.character.level, app.game_state.character.max_hp
+                                ));
+                            }
                         } else if critical {
                             app.add_combat_message(format!(
                                 "⚡ CRITICAL HIT! {} damage to {}!",
@@ -1277,5 +1285,31 @@ mod loop_tests {
 
         assert_eq!(app.game_state.character.current_hp, 18);
         assert!(app.animation_manager.get_animated_hp(18).is_none());
+    }
+
+    #[test]
+    fn test_kill_that_reaches_next_level_levels_up() {
+        let mut character = Character::new("Test", Special::new());
+        character.add_experience(999);
+        // Enough HP to survive however many rounds the hit takes
+        character.max_hp = 100_000;
+        character.current_hp = 100_000;
+        let mut app = App::new(GameState::new(character));
+
+        let mut enemy = Enemy::radroach(1);
+        enemy.current_hp = 1;
+        app.game_state.combat.start_combat(vec![enemy]);
+
+        for _ in 0..10_000 {
+            if !app.game_state.combat.active {
+                break;
+            }
+            let _ = handle_combat_command(&mut app, "attack 1");
+        }
+
+        assert!(app.game_state.character.experience >= 1000);
+        assert_eq!(app.game_state.character.level, 2);
+        // +5 +Endurance (1) for the level gained
+        assert_eq!(app.game_state.character.max_hp, 100_006);
     }
 }
