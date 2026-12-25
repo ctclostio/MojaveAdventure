@@ -98,25 +98,7 @@ async fn run_app<B: ratatui::backend::Backend>(
 
                 // Process streaming tokens if available
                 if app.is_streaming {
-                    while let Some(result) = app.try_recv_token() {
-                        match result {
-                            Ok(token) => {
-                                app.append_streaming_token(token);
-                            }
-                            Err(e) => {
-                                app.cancel_streaming();
-                                app.add_error_message(format!("Stream error: {}", e));
-                                app.waiting_for_ai = false;
-                                break;
-                            }
-                        }
-                    }
-
-                    // Check if stream has finished
-                    if let Some(dm_response) = app.check_stream_finished() {
-                        // Mark AI as no longer waiting FIRST so user can interact immediately
-                        app.waiting_for_ai = false;
-
+                    if let Some(dm_response) = poll_ai_stream(app) {
                         // Check if DM requested a skill check
                         if let Err(e) = handle_skill_check_if_needed(app, &dm_response, ai_dm).await
                         {
@@ -163,11 +145,62 @@ async fn run_app<B: ratatui::backend::Backend>(
     Ok(())
 }
 
+/// Move the tokens that have arrived into the current reply.
+/// Returns the reply once it is complete and has something to show.
+fn poll_ai_stream(app: &mut App) -> Option<String> {
+    while let Some(result) = app.try_recv_token() {
+        match result {
+            Ok(token) => {
+                // Add player input to both conversation systems
+                if let Some(input) = app.pending_player_turn.take() {
+                    app.game_state.story.add(format!("Player: {}", input)); // Legacy support
+                    app.game_state.conversation.add_player_turn(input);
+                }
+                app.append_streaming_token(token);
+            }
+            Err(e) => {
+                app.cancel_streaming();
+                app.add_error_message(format!("AI Error: {}", e));
+                app.add_system_message(
+                    "The AI is unavailable. Try a different action or check your connection."
+                        .to_string(),
+                );
+                app.waiting_for_ai = false;
+                return None;
+            }
+        }
+    }
+
+    // Check if stream has finished
+    let dm_response = app.check_stream_finished();
+    if !app.is_streaming && app.waiting_for_ai {
+        // Accept input again even if nothing of the reply was left to show
+        app.waiting_for_ai = false;
+        if dm_response.is_none() {
+            app.add_system_message(
+                "The DM gave no usable reply. Try again or rephrase your action.".to_string(),
+            );
+        }
+    }
+    dm_response
+}
+
 async fn handle_key_event(
     app: &mut App,
     key: KeyEvent,
     ai_dm: &AIDungeonMaster,
 ) -> anyhow::Result<()> {
+    // Ctrl+C quits from every view, and also while waiting for the AI: in raw
+    // mode it is an ordinary key press, so nothing else would stop the game
+    if key.code == KeyCode::Char('c')
+        && key
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::CONTROL)
+    {
+        app.should_quit = true;
+        return Ok(());
+    }
+
     // Don't process input while waiting for AI
     if app.waiting_for_ai {
         return Ok(());
@@ -183,16 +216,13 @@ async fn handle_key_event(
         return handle_equipment_keys(app, key);
     }
 
-    match key.code {
-        // Quit
-        KeyCode::Char('c')
-            if key
-                .modifiers
-                .contains(crossterm::event::KeyModifiers::CONTROL) =>
-        {
-            app.should_quit = true;
-        }
+    // The game over screen offers only restart and quit
+    if app.view_mode == crate::tui::app::ViewMode::GameOver {
+        handle_game_over_keys(app, key);
+        return Ok(());
+    }
 
+    match key.code {
         // Navigation in view modes
         KeyCode::Esc => {
             if app.view_mode != crate::tui::app::ViewMode::Normal {
@@ -256,6 +286,15 @@ async fn handle_key_event(
     }
 
     Ok(())
+}
+
+/// Handle keyboard events on the game over screen
+fn handle_game_over_keys(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char('r') | KeyCode::Char('R') => app.restart_game(),
+        KeyCode::Char('q') | KeyCode::Char('Q') => app.should_quit = true,
+        _ => {}
+    }
 }
 
 /// Handle keyboard events when in worldbook view
@@ -513,19 +552,7 @@ async fn handle_player_input(
                 app.add_error_message("Usage: use <item_id> (e.g., 'use stimpak')".to_string());
                 return Ok(());
             }
-            match app.game_state.character.use_consumable(item_id) {
-                Ok(message) => {
-                    app.add_system_message(format!("✓ {}", message));
-                    // Trigger HP animation if healing item
-                    if item_id.contains("stimpak") || item_id.contains("radaway") {
-                        app.animation_manager.start_health_drain(
-                            app.game_state.character.current_hp - 25,
-                            app.game_state.character.current_hp,
-                        );
-                    }
-                }
-                Err(e) => app.add_error_message(e),
-            }
+            use_item(app, item_id);
             return Ok(());
         }
         "help" => {
@@ -545,9 +572,10 @@ async fn handle_player_input(
             return Ok(());
         }
         _ => {
-            // Handle /save command with optional save name
-            if input.starts_with("save") {
-                let save_name = input.strip_prefix("save").unwrap_or("").trim();
+            // Handle save command with optional save name
+            let (command, save_name) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+            let save_name = save_name.trim();
+            if command.eq_ignore_ascii_case("save") {
                 app.perform_save(if save_name.is_empty() {
                     None
                 } else {
@@ -566,31 +594,54 @@ async fn handle_player_input(
     }
 
     // Otherwise, send to AI DM with streaming
-    app.waiting_for_ai = true;
-
-    // Get AI response stream
-    match ai_dm.generate_response_stream(&app.game_state, input).await {
-        Ok(rx) => {
-            // Start streaming - tokens will be processed in the tick event
-            app.start_streaming(rx);
-            // Add player input to both conversation systems
-            app.game_state
-                .conversation
-                .add_player_turn(input.to_string());
-            app.game_state.story.add(format!("Player: {}", input)); // Legacy support
-                                                                    // Note: waiting_for_ai will be set to false when streaming completes
-        }
-        Err(e) => {
-            app.waiting_for_ai = false;
-            app.add_error_message(format!("AI Error: {}", e));
-            app.add_system_message(
-                "The AI is unavailable. Try a different action or check your connection."
-                    .to_string(),
-            );
-        }
-    }
+    request_ai_reply(app, ai_dm, input.to_string());
+    // Goes into the history when the first token arrives. The prompt being built
+    // already ends with it, and it is dropped if the AI can't be reached.
+    app.pending_player_turn = Some(input.to_string());
 
     Ok(())
+}
+
+/// Ask the AI for a reply in the background; poll_ai_stream picks it up.
+///
+/// The server may not respond at all until it has read the whole prompt, so
+/// waiting for it here would freeze the screen and the keyboard.
+fn request_ai_reply(app: &mut App, ai_dm: &AIDungeonMaster, prompt: String) {
+    let (tx, rx) = tokio::sync::mpsc::channel(100);
+    let ai_dm = ai_dm.clone();
+    let game_state = app.game_state.clone();
+
+    tokio::spawn(async move {
+        match ai_dm.generate_response_stream(&game_state, &prompt).await {
+            Ok(mut tokens) => {
+                while let Some(token) = tokens.recv().await {
+                    if tx.send(token).await.is_err() {
+                        break; // Nobody is waiting for this reply any more
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Err(e.to_string())).await;
+            }
+        }
+    });
+
+    app.waiting_for_ai = true;
+    app.start_streaming(rx);
+}
+
+/// Use a consumable and animate the HP bar from the old value to the new one
+fn use_item(app: &mut App, item_id: &str) {
+    let old_hp = app.game_state.character.current_hp;
+    match app.game_state.character.use_consumable(item_id) {
+        Ok(message) => {
+            app.add_system_message(format!("✓ {}", message));
+            // Starts nothing when the item left HP unchanged (RadAway)
+            app.animation_manager
+                .start_health_drain(old_hp, app.game_state.character.current_hp);
+        }
+        Err(e) => app.add_error_message(e),
+    }
 }
 
 fn handle_combat_command(app: &mut App, input: &str) -> Option<anyhow::Result<()>> {
@@ -603,8 +654,12 @@ fn handle_combat_command(app: &mut App, input: &str) -> Option<anyhow::Result<()
         // Parse target number
         let parts: Vec<&str> = input.split_whitespace().collect();
         if parts.len() >= 2 {
-            if let Ok(target) = parts[1].parse::<usize>() {
-                let target_idx = target.saturating_sub(1); // Convert to 0-based index
+            // Convert to 0-based index
+            let target_idx = parts[1]
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1));
+            if let Some(target_idx) = target_idx {
                 if target_idx < app.game_state.combat.enemies.len() {
                     let enemy = &app.game_state.combat.enemies[target_idx];
 
@@ -670,6 +725,14 @@ fn handle_combat_command(app: &mut App, input: &str) -> Option<anyhow::Result<()
                                     damage, enemy_name, xp_reward
                                 ));
                             }
+
+                            if app.game_state.character.can_level_up() {
+                                app.game_state.character.level_up();
+                                app.add_combat_message(format!(
+                                    "⭐ LEVEL UP! You are now level {}! Max HP: {}",
+                                    app.game_state.character.level, app.game_state.character.max_hp
+                                ));
+                            }
                         } else if critical {
                             app.add_combat_message(format!(
                                 "⚡ CRITICAL HIT! {} damage to {}!",
@@ -687,6 +750,11 @@ fn handle_combat_command(app: &mut App, input: &str) -> Option<anyhow::Result<()
 
                     // Enemy turn
                     handle_enemy_turn(app);
+
+                    // Dying clears the enemy list, which would read as a victory below
+                    if !app.game_state.character.is_alive() {
+                        return Some(Ok(()));
+                    }
 
                     // Check if combat ended
                     if app.game_state.combat.all_enemies_dead() {
@@ -939,9 +1007,6 @@ async fn handle_skill_check_if_needed(
             if result.success { "Success" } else { "Failure" }
         ));
 
-        // Request AI to narrate the outcome
-        app.waiting_for_ai = true;
-
         let outcome_prompt = format!(
             "GAME SYSTEM UPDATE:\n\
             You requested a {} check (DC {}).\n\
@@ -967,22 +1032,8 @@ async fn handle_skill_check_if_needed(
             }
         );
 
-        // Get AI response stream for the outcome
-        match ai_dm
-            .generate_response_stream(&app.game_state, &outcome_prompt)
-            .await
-        {
-            Ok(rx) => {
-                app.start_streaming(rx);
-            }
-            Err(e) => {
-                app.waiting_for_ai = false;
-                app.add_error_message(format!("AI Error when narrating outcome: {}", e));
-                app.add_system_message(
-                    "The roll succeeded but the DM couldn't narrate the outcome.".to_string(),
-                );
-            }
-        }
+        // Request AI to narrate the outcome
+        request_ai_reply(app, ai_dm, outcome_prompt);
     }
 
     Ok(())
@@ -1003,4 +1054,262 @@ async fn extract_entities_background(
 
     let summary = entities.summary();
     Ok(Some((entities, summary)))
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+    use crate::game::character::{Character, Special};
+    use crate::game::combat::Enemy;
+    use crate::tui::app::ViewMode;
+
+    fn test_app() -> App {
+        App::new(GameState::new(Character::new("Test", Special::new())))
+    }
+
+    fn log_contains(app: &App, text: &str) -> bool {
+        app.message_log.iter().any(|m| m.content.contains(text))
+    }
+
+    /// An app whose player has just been killed while attacking
+    fn app_after_deadly_attack() -> App {
+        let mut app = test_app();
+        app.game_state.character.current_hp = 1;
+        // Too tough to die before it lands a hit
+        let mut enemy = Enemy::super_mutant(1);
+        enemy.current_hp = 100_000;
+        enemy.skill = 100;
+        app.game_state.combat.start_combat(vec![enemy]);
+        for _ in 0..1000 {
+            if app.death_info.is_some() {
+                break;
+            }
+            let _ = handle_combat_command(&mut app, "attack 1");
+        }
+        app
+    }
+
+    #[test]
+    fn test_dying_during_an_attack_is_not_a_victory() {
+        let app = app_after_deadly_attack();
+
+        assert!(!app.game_state.character.is_alive());
+        assert!(!log_contains(&app, "Victory"));
+        assert!(app.death_info.is_some());
+        assert_eq!(app.view_mode, ViewMode::GameOver);
+    }
+
+    fn test_ai() -> AIDungeonMaster {
+        let mut config = Config::default().llama;
+        config.server_url = "http://127.0.0.1:1".to_string(); // nothing listens here
+        AIDungeonMaster::new(config)
+    }
+
+    async fn press(app: &mut App, code: KeyCode) {
+        handle_key_event(app, KeyEvent::from(code), &test_ai())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_game_over_r_restarts() {
+        let mut app = app_after_deadly_attack();
+
+        // Esc must not lead back into the game with a dead character
+        press(&mut app, KeyCode::Esc).await;
+        assert_eq!(app.view_mode, ViewMode::GameOver);
+
+        press(&mut app, KeyCode::Char('r')).await;
+        assert_eq!(app.view_mode, ViewMode::Normal);
+        assert!(app.game_state.character.is_alive());
+        assert!(app.death_info.is_none());
+        assert_eq!(app.input, "");
+    }
+
+    #[tokio::test]
+    async fn test_game_over_q_quits() {
+        let mut app = app_after_deadly_attack();
+
+        press(&mut app, KeyCode::Char('Q')).await;
+        assert!(app.should_quit);
+    }
+
+    #[tokio::test]
+    async fn test_ctrl_c_quits_everywhere() {
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), crossterm::event::KeyModifiers::CONTROL);
+
+        for view_mode in [
+            ViewMode::Normal,
+            ViewMode::Worldbook,
+            ViewMode::Equipment,
+            ViewMode::GameOver,
+        ] {
+            let mut app = test_app();
+            app.set_view_mode(view_mode.clone());
+            handle_key_event(&mut app, ctrl_c, &test_ai())
+                .await
+                .unwrap();
+            assert!(app.should_quit, "ignored in {:?} view", view_mode);
+        }
+
+        let mut app = test_app();
+        app.waiting_for_ai = true;
+        handle_key_event(&mut app, ctrl_c, &test_ai())
+            .await
+            .unwrap();
+        assert!(app.should_quit, "ignored while waiting for the AI");
+    }
+
+    /// Let the AI answer with these tokens and process the whole reply
+    fn receive_reply(app: &mut App, tokens: &[&str]) -> Option<String> {
+        let (tx, rx) = tokio::sync::mpsc::channel(100);
+        for token in tokens {
+            tx.try_send(Ok(token.to_string())).unwrap();
+        }
+        drop(tx);
+        app.waiting_for_ai = true;
+        app.start_streaming(rx);
+        poll_ai_stream(app)
+    }
+
+    #[test]
+    fn test_reply_with_nothing_to_show_does_not_lock_the_input() {
+        // An empty reply, and one that is filtered out as model planning
+        for tokens in [&[][..], &["The player ", "looks around."][..]] {
+            let mut app = test_app();
+            assert_eq!(receive_reply(&mut app, tokens), None);
+            assert!(!app.waiting_for_ai, "locked after {:?}", tokens);
+            assert!(log_contains(&app, "no usable reply"));
+        }
+    }
+
+    #[test]
+    fn test_reply_is_returned_when_complete() {
+        let mut app = test_app();
+        let reply = receive_reply(&mut app, &["Rust and dust ", "everywhere."]);
+        assert_eq!(reply.as_deref(), Some("Rust and dust everywhere."));
+        assert!(!app.waiting_for_ai);
+        assert!(log_contains(&app, "Rust and dust everywhere."));
+    }
+
+    #[test]
+    fn test_attack_zero_is_an_invalid_target() {
+        let mut app = test_app();
+        app.game_state
+            .combat
+            .start_combat(vec![Enemy::super_mutant(1)]);
+
+        let _ = handle_combat_command(&mut app, "attack 0");
+
+        assert!(log_contains(&app, "Invalid target"));
+        assert_eq!(app.game_state.combat.round, 1); // no turn was taken
+    }
+
+    async fn enter(input: &str) -> App {
+        let mut app = test_app();
+        handle_player_input(&mut app, input, &test_ai())
+            .await
+            .unwrap();
+        app
+    }
+
+    #[tokio::test]
+    async fn test_save_command_is_recognized_by_its_whole_word() {
+        // The invalid name keeps this from writing a file
+        for input in ["save bad!name", "Save bad!name", "SAVE bad!name"] {
+            assert!(
+                log_contains(&enter(input).await, "Save failed"),
+                "{}",
+                input
+            );
+        }
+        // An action for the DM, not a save called "d"
+        assert!(!log_contains(&enter("saved! phew").await, "Save failed"));
+    }
+
+    #[tokio::test]
+    async fn test_ai_request_does_not_block_the_loop() {
+        // Returns while the request is still under way
+        let mut app = enter("look around").await;
+        assert!(app.waiting_for_ai);
+        assert!(app.is_streaming);
+
+        // The failure arrives through the stream and unlocks the input
+        for _ in 0..500 {
+            if !app.waiting_for_ai {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            assert_eq!(poll_ai_stream(&mut app), None);
+        }
+        assert!(!app.waiting_for_ai);
+        assert!(log_contains(&app, "AI Error"));
+        assert!(app.game_state.conversation.is_empty());
+    }
+
+    #[test]
+    fn test_answered_input_goes_into_the_history_before_the_reply() {
+        let mut app = test_app();
+        app.pending_player_turn = Some("look around".to_string());
+        receive_reply(&mut app, &["Rust and dust."]);
+
+        let turns: Vec<String> = app
+            .game_state
+            .conversation
+            .get_recent_turns(10)
+            .iter()
+            .map(|turn| turn.format())
+            .collect();
+        assert_eq!(turns, ["Player: look around", "DM: Rust and dust."]);
+    }
+
+    #[test]
+    fn test_use_stimpak_animates_from_previous_hp() {
+        // 18 max HP: less than the 25 HP the animation used to subtract
+        let mut app = test_app();
+        app.game_state.character.current_hp = 10;
+
+        use_item(&mut app, "stimpak");
+
+        assert_eq!(app.game_state.character.current_hp, 18);
+        let shown = app.animation_manager.get_animated_hp(18).unwrap();
+        // A value outside 0..=max HP makes the HP gauge panic
+        assert!((10..=18).contains(&shown), "HP bar showed {}", shown);
+    }
+
+    #[test]
+    fn test_use_radaway_does_not_animate_hp() {
+        let mut app = test_app();
+
+        use_item(&mut app, "radaway");
+
+        assert_eq!(app.game_state.character.current_hp, 18);
+        assert!(app.animation_manager.get_animated_hp(18).is_none());
+    }
+
+    #[test]
+    fn test_kill_that_reaches_next_level_levels_up() {
+        let mut character = Character::new("Test", Special::new());
+        character.add_experience(999);
+        // Enough HP to survive however many rounds the hit takes
+        character.max_hp = 100_000;
+        character.current_hp = 100_000;
+        let mut app = App::new(GameState::new(character));
+
+        let mut enemy = Enemy::radroach(1);
+        enemy.current_hp = 1;
+        app.game_state.combat.start_combat(vec![enemy]);
+
+        for _ in 0..10_000 {
+            if !app.game_state.combat.active {
+                break;
+            }
+            let _ = handle_combat_command(&mut app, "attack 1");
+        }
+
+        assert!(app.game_state.character.experience >= 1000);
+        assert_eq!(app.game_state.character.level, 2);
+        // +5 +Endurance (1) for the level gained
+        assert_eq!(app.game_state.character.max_hp, 100_006);
+    }
 }
