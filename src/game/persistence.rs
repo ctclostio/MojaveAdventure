@@ -111,8 +111,8 @@ fn list_saves_in_dir(saves_dir: &Path) -> Vec<String> {
     if let Ok(entries) = fs::read_dir(saves_dir) {
         for entry in entries.flatten() {
             if let Some(filename) = entry.file_name().to_str() {
-                if filename.ends_with(".json") {
-                    saves.push(filename.trim_end_matches(".json").to_string());
+                if let Some(name) = filename.strip_suffix(".json") {
+                    saves.push(name.to_string());
                 }
             }
         }
@@ -310,6 +310,15 @@ mod tests {
         assert!(saves.contains(&"test_save1".to_string()));
         assert!(saves.contains(&"test_save2".to_string()));
         assert!(saves.contains(&"test_save3".to_string()));
+    }
+
+    #[test]
+    fn test_list_save_files_strips_one_extension() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("backup.json.json"), "{}").unwrap();
+
+        // "backup" would name a different file
+        assert_eq!(list_saves_in_dir(dir.path()), vec!["backup.json"]);
     }
 
     #[test]
