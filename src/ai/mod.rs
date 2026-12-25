@@ -369,7 +369,7 @@ impl AIDungeonMaster {
                     tracing::error!("Failed to render context template: {}", e);
                     // Fallback to old methods if template fails
                     Self::build_character_section(&game_state.character)
-                        + &Self::build_inventory_section(&game_state.character.inventory)
+                        + Self::build_inventory_section(&game_state.character.inventory).as_str()
                 }
             };
 
