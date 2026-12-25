@@ -98,25 +98,7 @@ async fn run_app<B: ratatui::backend::Backend>(
 
                 // Process streaming tokens if available
                 if app.is_streaming {
-                    while let Some(result) = app.try_recv_token() {
-                        match result {
-                            Ok(token) => {
-                                app.append_streaming_token(token);
-                            }
-                            Err(e) => {
-                                app.cancel_streaming();
-                                app.add_error_message(format!("Stream error: {}", e));
-                                app.waiting_for_ai = false;
-                                break;
-                            }
-                        }
-                    }
-
-                    // Check if stream has finished
-                    if let Some(dm_response) = app.check_stream_finished() {
-                        // Mark AI as no longer waiting FIRST so user can interact immediately
-                        app.waiting_for_ai = false;
-
+                    if let Some(dm_response) = poll_ai_stream(app) {
                         // Check if DM requested a skill check
                         if let Err(e) = handle_skill_check_if_needed(app, &dm_response, ai_dm).await
                         {
@@ -161,6 +143,37 @@ async fn run_app<B: ratatui::backend::Backend>(
     }
 
     Ok(())
+}
+
+/// Move the tokens that have arrived into the current reply.
+/// Returns the reply once it is complete and has something to show.
+fn poll_ai_stream(app: &mut App) -> Option<String> {
+    while let Some(result) = app.try_recv_token() {
+        match result {
+            Ok(token) => {
+                app.append_streaming_token(token);
+            }
+            Err(e) => {
+                app.cancel_streaming();
+                app.add_error_message(format!("Stream error: {}", e));
+                app.waiting_for_ai = false;
+                return None;
+            }
+        }
+    }
+
+    // Check if stream has finished
+    let dm_response = app.check_stream_finished();
+    if !app.is_streaming && app.waiting_for_ai {
+        // Accept input again even if nothing of the reply was left to show
+        app.waiting_for_ai = false;
+        if dm_response.is_none() {
+            app.add_system_message(
+                "The DM gave no usable reply. Try again or rephrase your action.".to_string(),
+            );
+        }
+    }
+    dm_response
 }
 
 async fn handle_key_event(
@@ -1127,5 +1140,37 @@ mod loop_tests {
             .await
             .unwrap();
         assert!(app.should_quit, "ignored while waiting for the AI");
+    }
+
+    /// Let the AI answer with these tokens and process the whole reply
+    fn receive_reply(app: &mut App, tokens: &[&str]) -> Option<String> {
+        let (tx, rx) = tokio::sync::mpsc::channel(100);
+        for token in tokens {
+            tx.try_send(Ok(token.to_string())).unwrap();
+        }
+        drop(tx);
+        app.waiting_for_ai = true;
+        app.start_streaming(rx);
+        poll_ai_stream(app)
+    }
+
+    #[test]
+    fn test_reply_with_nothing_to_show_does_not_lock_the_input() {
+        // An empty reply, and one that is filtered out as model planning
+        for tokens in [&[][..], &["The player ", "looks around."][..]] {
+            let mut app = test_app();
+            assert_eq!(receive_reply(&mut app, tokens), None);
+            assert!(!app.waiting_for_ai, "locked after {:?}", tokens);
+            assert!(log_contains(&app, "no usable reply"));
+        }
+    }
+
+    #[test]
+    fn test_reply_is_returned_when_complete() {
+        let mut app = test_app();
+        let reply = receive_reply(&mut app, &["Rust and dust ", "everywhere."]);
+        assert_eq!(reply.as_deref(), Some("Rust and dust everywhere."));
+        assert!(!app.waiting_for_ai);
+        assert!(log_contains(&app, "Rust and dust everywhere."));
     }
 }
