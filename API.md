@@ -301,8 +301,11 @@ impl CombatState {
     /// Advance to next round
     pub fn next_round(&mut self);
 
-    /// Remove dead enemies
-    pub fn remove_dead_enemies(&mut self);
+    /// True when no enemy is alive (dead enemies stay in the list)
+    pub fn all_enemies_dead(&self) -> bool;
+
+    /// Sum of the XP of all dead enemies
+    pub fn total_xp_reward(&self) -> u32;
 }
 ```
 
@@ -383,8 +386,9 @@ pub fn roll_dice(dice_str: &str) -> i32;
 /// Returns Cow<str> to avoid allocations (hot path)
 pub fn resolve_stat_modifiers(damage_str: &str, strength: u8) -> Cow<'_, str>;
 
-/// Calculate damage with optional critical hit
-pub fn calculate_damage(damage_str: &str, strength: u8, critical: bool) -> i32;
+/// Roll damage, add a flat bonus, double it on a critical hit
+/// Call resolve_stat_modifiers first: "STR" counts as 0 here
+pub fn calculate_damage(base_damage: &str, stat_bonus: i32, is_critical: bool) -> i32;
 
 /// Make an attack roll
 /// Returns (hit: bool, critical: bool)
@@ -394,14 +398,15 @@ pub fn attack_roll(attacker_skill: u8, target_ac: i32) -> (bool, bool);
 #### Example
 
 ```rust
-use fallout_dnd::game::combat::{roll_dice, calculate_damage, attack_roll};
+use fallout_dnd::game::combat::{attack_roll, calculate_damage, resolve_stat_modifiers, roll_dice};
 
 // Roll dice
 let damage = roll_dice("2d6+3");
 println!("Rolled: {}", damage);
 
 // Calculate weapon damage
-let total_damage = calculate_damage("1d8+STR", 6, false);
+let dice = resolve_stat_modifiers("1d8+STR", 6); // "1d8+3"
+let total_damage = calculate_damage(&dice, 0, false);
 println!("Total damage: {}", total_damage);
 
 // Attack roll
@@ -419,7 +424,7 @@ if hit {
 
 ### Items
 
-**Location:** `src/game/items.rs`
+**Location:** `src/game/items/`
 
 ```rust
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -507,41 +512,53 @@ pub fn get_starting_items() -> Vec<Item>;
 Persistent world knowledge tracking.
 
 ```rust
+// SmartString is smartstring::alias::String
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Worldbook {
-    pub locations: HashMap<String, Location>,
-    pub npcs: HashMap<String, NPC>,
-    pub events: Vec<Event>,
-    pub current_location: Option<String>,
+    pub locations: HashMap<SmartString, Location>,
+    pub npcs: HashMap<SmartString, NPC>,
+    pub events: Vec<WorldEvent>,
+    pub current_location: Option<SmartString>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Location {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub visited: bool,
-    pub visited_at: Option<DateTime<Utc>>,
-    pub notes: Vec<String>,
+    pub id: SmartString,
+    pub name: SmartString,
+    pub name_lowercase: SmartString,  // Filled in by add_location, not saved
+    pub description: SmartString,
+    pub location_type: SmartString,   // "settlement", "ruin", "vault", "wasteland"
+    pub npcs_present: Vec<SmartString>,
+    pub atmosphere: Option<SmartString>,
+    pub first_visited: Option<SmartString>,
+    pub last_visited: Option<SmartString>,
+    pub visit_count: u32,
+    pub notes: Vec<SmartString>,
+    pub state: HashMap<SmartString, SmartString>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NPC {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub faction: Option<String>,
-    pub met: bool,
-    pub relationship: i32,  // -100 to 100
-    pub notes: Vec<String>,
+    pub id: SmartString,
+    pub name: SmartString,
+    pub name_lowercase: SmartString,  // Filled in by add_npc, not saved
+    pub role: SmartString,
+    pub personality: Vec<SmartString>,
+    pub current_location: Option<SmartString>,
+    pub disposition: i32,             // -100 to 100
+    pub knowledge: Vec<SmartString>,
+    pub notes: SmartString,
+    pub alive: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Event {
-    pub timestamp: DateTime<Utc>,
-    pub description: String,
-    pub location: Option<String>,
-    pub npcs: Vec<String>,
+pub struct WorldEvent {
+    pub timestamp: SmartString,       // RFC 3339
+    pub location: Option<SmartString>,
+    pub event_type: SmartString,      // "npc_met", "combat", "discovery", "dialogue"
+    pub description: SmartString,
+    pub entities: Vec<SmartString>,
 }
 ```
 
@@ -568,16 +585,16 @@ impl Worldbook {
     pub fn get_npc(&self, id: &str) -> Option<&NPC>;
 
     /// Add an event to the timeline
-    pub fn add_event(&mut self, event: Event);
+    pub fn add_event(&mut self, event: WorldEvent);
 
     /// Set current location
-    pub fn set_current_location(&mut self, id: Option<String>);
+    pub fn set_current_location(&mut self, location_id: Option<SmartString>);
 
-    /// Count total locations
-    pub fn count_locations(&self) -> usize;
+    /// Count a visit and update the visit timestamps
+    pub fn visit_location(&mut self, location_id: &str);
 
-    /// Count total NPCs
-    pub fn count_npcs(&self) -> usize;
+    /// Build the text about the current location for the AI prompt
+    pub fn build_context(&self) -> String;
 }
 ```
 
@@ -597,16 +614,13 @@ pub fn save_to_file(game: &GameState, name: &str) -> Result<()>;
 pub fn load_from_file(name: &str) -> Result<GameState>;
 
 /// List all available save files
-pub fn list_saves() -> Vec<String>;
-
-/// Delete a save file
-pub fn delete_save(name: &str) -> Result<()>;
+pub fn list_save_files() -> Vec<String>;
 ```
 
 #### Security
 
 - Validates filenames (prevents path traversal)
-- Rejects names with: `..`, `/`, `\`
+- Allows only letters, numbers, `-` and `_`, up to 50 characters
 - Save directory: `saves/`
 - Format: JSON
 
@@ -619,7 +633,7 @@ use fallout_dnd::game::{GameState, persistence};
 persistence::save_to_file(&game, "my_save")?;
 
 // List saves
-let saves = persistence::list_saves();
+let saves = persistence::list_save_files();
 for save in saves {
     println!("Found save: {}", save);
 }
@@ -643,6 +657,8 @@ Main AI client for generating DM responses.
 pub struct AIDungeonMaster {
     config: LlamaConfig,
     client: reqwest::Client,
+    token_cache: TokenCache,
+    worldbook_cache: WorldbookCache,
 }
 ```
 
@@ -653,14 +669,7 @@ impl AIDungeonMaster {
     /// Create a new AI dungeon master
     pub fn new(config: LlamaConfig) -> Self;
 
-    /// Generate a response from the AI
-    pub async fn generate_response(
-        &self,
-        game_state: &GameState,
-        player_action: &str
-    ) -> Result<String>;
-
-    /// Generate a streaming response (returns channel)
+    /// Generate a response, token by token (returns channel)
     pub async fn generate_response_stream(
         &self,
         game_state: &GameState,
@@ -671,7 +680,7 @@ impl AIDungeonMaster {
     pub async fn test_connection(&self) -> Result<()>;
 
     /// Build prompt with game context (internal)
-    fn build_prompt(&self, game_state: &GameState, player_action: &str) -> String;
+    async fn build_prompt(&self, game_state: &GameState, player_action: &str) -> String;
 }
 ```
 
@@ -680,18 +689,25 @@ impl AIDungeonMaster {
 ```rust
 use fallout_dnd::ai::AIDungeonMaster;
 use fallout_dnd::config::Config;
+use fallout_dnd::game::{character::{Character, Special}, GameState};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let config = Config::load("config.toml")?;
+    let config = Config::load()?;
     let dm = AIDungeonMaster::new(config.llama);
+    let game = GameState::new(Character::new("Wanderer", Special::new()));
 
     // Test connection
     dm.test_connection().await?;
 
-    // Generate response
-    let response = dm.generate_response(&game, "I explore the ruins").await?;
-    println!("DM: {}", response);
+    // Print the response as it arrives
+    let mut tokens = dm.generate_response_stream(&game, "I explore the ruins").await?;
+    while let Some(token) = tokens.recv().await {
+        match token {
+            Ok(text) => print!("{}", text),
+            Err(e) => eprintln!("Stream error: {}", e),
+        }
+    }
 
     Ok(())
 }
@@ -699,90 +715,72 @@ async fn main() -> anyhow::Result<()> {
 
 ---
 
-### Command Extractor
+### ExtractionAI
 
 **Location:** `src/ai/extractor.rs`
 
-Extracts structured commands from AI responses.
+Asks a second, smaller model for the locations, NPCs and events in a narrative.
 
 ```rust
-#[derive(Debug, Clone)]
-pub struct CommandExtractor;
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum GameCommand {
-    StartCombat { enemy_type: String, level: u32 },
-    GrantItem { item_id: String },
-    SetLocation { location: String },
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ExtractedEntities {
+    pub locations: Vec<ExtractedLocation>,  // name, description, location_type
+    pub npcs: Vec<ExtractedNPC>,            // name, role, personality, location
+    pub events: Vec<ExtractedEvent>,        // event_type, description, location, entities
 }
 ```
 
 #### Methods
 
 ```rust
-impl CommandExtractor {
-    pub fn new() -> Self;
+impl ExtractionAI {
+    /// Create a client for the extraction server
+    pub fn new(server_url: String) -> Self;
 
-    /// Extract all commands from AI response
-    pub fn extract_commands(&self, text: &str) -> Vec<GameCommand>;
+    /// Send the narrative to the server and parse the answer
+    pub async fn extract_entities(&self, narrative: &str) -> Result<ExtractedEntities>;
+
+    /// Parse the JSON in a model's answer
+    pub fn parse_extraction(&self, content: &str) -> Result<ExtractedEntities>;
+
+    /// Test connection to the extraction server
+    pub async fn test_connection(&self) -> Result<()>;
 }
-```
 
-#### Command Formats
+impl ExtractedEntities {
+    /// Convert to worldbook entries
+    pub fn to_worldbook_entries(&self) -> (Vec<Location>, Vec<NPC>, Vec<WorldEvent>);
 
-- Combat: `[COMBAT: raider, 3]`
-- Item: `[ITEM: stimpak]`
-- Location: `[LOCATION: vault_13]`
+    pub fn is_empty(&self) -> bool;
 
-#### Example
-
-```rust
-use fallout_dnd::ai::extractor::{CommandExtractor, GameCommand};
-
-let extractor = CommandExtractor::new();
-let text = "You encounter bandits! [COMBAT: raider, 3]";
-let commands = extractor.extract_commands(text);
-
-for cmd in commands {
-    match cmd {
-        GameCommand::StartCombat { enemy_type, level } => {
-            println!("Combat: {} at level {}", enemy_type, level);
-        }
-        _ => {}
-    }
+    /// E.g. "Found: 1 location(s), 1 NPC(s)"
+    pub fn summary(&self) -> String;
 }
 ```
 
 ---
 
-### Response Cache
+### Prompt Caches
 
 **Location:** `src/ai/cache.rs`
 
-Moka-based cache for AI responses.
+Moka caches used while building prompts. AI responses are not cached.
 
 ```rust
-pub struct ResponseCache {
-    cache: Cache<String, String>,
+impl TokenCache {
+    /// Token count of `text`, computed on a miss (10,000 entries, 5 minutes)
+    pub async fn get_or_compute<F>(&self, text: &str, compute: F) -> usize
+    where F: FnOnce(&str) -> usize;
 }
-```
 
-#### Methods
-
-```rust
-impl ResponseCache {
-    /// Create a new cache (100 entries, 1 hour TTL)
-    pub fn new() -> Self;
-
-    /// Get cached response
-    pub async fn get(&self, key: &str) -> Option<String>;
-
-    /// Store response in cache
-    pub async fn insert(&self, key: String, value: String);
-
-    /// Clear all cached responses
-    pub async fn clear(&self);
+impl WorldbookCache {
+    /// Context text for a worldbook hash, computed on a miss (1,000 entries, 2 minutes)
+    pub async fn get_or_compute<F>(&self, key: u64, compute: F) -> Arc<String>
+    where F: FnOnce() -> String;
 }
+
+/// Hash of the worldbook, used as the WorldbookCache key
+pub fn hash_worldbook_state(worldbook: &Worldbook) -> u64;
 ```
 
 ---
@@ -797,23 +795,24 @@ Main TUI application state.
 
 ```rust
 pub struct App {
-    pub state: AppState,
-    pub game: Option<GameState>,
-    pub log: VecDeque<LogMessage>,
+    pub should_quit: bool,
     pub input: String,
-    pub dm: Option<Arc<AIDungeonMaster>>,
+    pub game_state: GameState,
+    pub message_log: VecDeque<LogMessage>,
+    pub view_mode: ViewMode,
+    pub waiting_for_ai: bool,
+    pub is_streaming: bool,
     // ... other fields
 }
 
-pub enum AppState {
-    MainMenu,
-    CharacterCreation,
-    Gameplay,
-    Combat,
+pub enum ViewMode {
+    Normal,
     Inventory,
-    WorldbookViewer,
-    SettingsEditor,
-    Exiting,
+    Stats,
+    Worldbook,
+    Combat,
+    Equipment,
+    GameOver,
 }
 ```
 
@@ -821,22 +820,26 @@ pub enum AppState {
 
 ```rust
 impl App {
-    /// Create a new app
-    pub fn new(config: Config) -> Self;
+    /// Create a new app for a game
+    pub fn new(game_state: GameState) -> Self;
 
-    /// Handle user input
-    pub fn handle_input(&mut self, key: KeyEvent);
+    /// Add lines to the message log
+    pub fn add_system_message(&mut self, message: String);
+    pub fn add_combat_message(&mut self, message: String);
+    pub fn add_error_message(&mut self, message: String);
 
-    /// Update app state (called each frame)
-    pub fn update(&mut self) -> Result<()>;
+    /// Return the typed input and clear it
+    pub fn take_input(&mut self) -> String;
 
-    /// Render to terminal
-    pub fn render(&mut self, terminal: &mut Terminal<...>) -> Result<()>;
+    /// Switch between views
+    pub fn set_view_mode(&mut self, mode: ViewMode);
 
-    /// Check if should exit
-    pub fn should_exit(&self) -> bool;
+    /// Save the game (default name: "quicksave")
+    pub fn perform_save(&mut self, save_name: Option<&str>) -> bool;
 }
 ```
+
+Keyboard input is handled in `src/game/tui_game_loop.rs`, drawing in `tui::ui::render`.
 
 ---
 
@@ -855,17 +858,18 @@ pub fn restore_terminal(terminal: Terminal<CrosstermBackend<io::Stdout>>) -> io:
 #### Example
 
 ```rust
-use fallout_dnd::tui::{init_terminal, restore_terminal, App};
+use fallout_dnd::tui::{self, init_terminal, restore_terminal, App, Event, EventHandler};
 
 let mut terminal = init_terminal()?;
-let mut app = App::new(config);
+let mut app = App::new(game_state);
+let events = EventHandler::new(50); // Tick every 50 ms
 
-loop {
-    app.render(&mut terminal)?;
-    app.handle_input(/* key event */);
+while !app.should_quit {
+    terminal.draw(|f| tui::ui::render(f, &app))?;
 
-    if app.should_exit() {
-        break;
+    if let Event::Key(key) = events.next()? {
+        // Handle the key
+        app.should_quit = tui::events::is_quit_key(key);
     }
 }
 
@@ -889,12 +893,17 @@ pub struct Config {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct LlamaConfig {
-    pub server_url: String,
+    pub server_url: String,      // Narrative AI
+    pub extraction_url: String,  // Extraction AI
     pub temperature: f32,
-    pub max_tokens: i32,
     pub top_p: f32,
     pub top_k: i32,
+    pub max_tokens: i32,
+    pub context_window: i32,
     pub repeat_penalty: f32,
+    pub system_prompt: String,
+    pub auto_start: bool,
+    // ... model paths and server settings, see config.toml
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -910,15 +919,18 @@ pub struct GameConfig {
 
 ```rust
 impl Config {
-    /// Load config from TOML file
-    pub fn load(path: &str) -> Result<Self>;
+    /// Load and validate config.toml from the current directory
+    pub fn load() -> Result<Self, GameError>;
 
-    /// Load config with default fallback
-    pub fn load_or_default(path: &str) -> Self;
+    /// Load config.toml or the defaults, then apply the environment variables
+    /// LLAMA_SERVER_URL and EXTRACTION_AI_URL
+    pub fn load_with_env() -> Result<Self, GameError>;
 
-    /// Create default config
-    pub fn default() -> Self;
+    /// Check that all values are in range
+    pub fn validate(&self) -> Result<(), GameError>;
 }
+
+impl Default for Config { /* built-in defaults */ }
 ```
 
 ---
@@ -930,19 +942,19 @@ impl Config {
 **Location:** `src/error.rs`
 
 ```rust
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
 pub enum GameError {
-    #[error("AI connection error: {0}")]
+    #[error("Save file error: {0}")]
+    SaveFileError(#[from] std::io::Error),
+
+    #[error("AI connection failed: {0}")]
     AIConnectionError(String),
 
-    #[error("Invalid save name: {0}")]
-    InvalidSaveName(String),
-
-    #[error("Save file not found: {0}")]
-    SaveNotFound(String),
+    #[error("Path traversal detected: {0}")]
+    PathTraversalError(String),
 
     #[error("Configuration error: {0}")]
-    ConfigError(String),
+    Config(#[from] ConfigError),
 
     #[error("Invalid input: {0}")]
     InvalidInput(String),
@@ -961,54 +973,29 @@ All functions return `Result<T, GameError>` or `anyhow::Result<T>`.
 
 ```rust
 use fallout_dnd::{
+    ai::{extractor::ExtractionAI, AIDungeonMaster},
     config::Config,
-    game::{GameState, character::{Character, Special}, persistence},
-    ai::AIDungeonMaster,
-    tui::{init_terminal, restore_terminal, App},
+    game::{character::{Character, Special}, tui_game_loop::run_game_with_tui, GameState},
 };
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Load config
-    let config = Config::load("config.toml")?;
+    let config = Config::load_with_env()?;
 
-    // Initialize AI
+    // Initialize both AI clients
     let dm = AIDungeonMaster::new(config.llama.clone());
-    dm.test_connection().await?;
+    let extractor = ExtractionAI::new(config.llama.extraction_url.clone());
 
     // Create character
     let mut special = Special::new();
     special.strength = 6;
     special.agility = 8;
     special.intelligence = 7;
+    let game = GameState::new(Character::new("Wanderer", special));
 
-    let character = Character::new("Wanderer", special);
-    let mut game = GameState::new(character);
-
-    // Initialize TUI
-    let mut terminal = init_terminal()?;
-    let mut app = App::new(config);
-    app.game = Some(game);
-
-    // Game loop
-    loop {
-        app.render(&mut terminal)?;
-
-        // Handle input (simplified)
-        // app.handle_input(key_event);
-
-        if app.should_exit() {
-            break;
-        }
-    }
-
-    // Cleanup
-    restore_terminal(terminal)?;
-
-    // Save on exit
-    if let Some(game) = app.game {
-        persistence::save_to_file(&game, "autosave")?;
-    }
+    // Runs until the player quits, and restores the terminal
+    run_game_with_tui(game, &dm, &extractor, config).await?;
 
     Ok(())
 }
@@ -1019,7 +1006,8 @@ async fn main() -> anyhow::Result<()> {
 ### Custom Combat Encounter
 
 ```rust
-use fallout_dnd::game::combat::{CombatState, Enemy, calculate_damage};
+use fallout_dnd::game::character::Character;
+use fallout_dnd::game::combat::{calculate_damage, CombatState, Enemy};
 
 fn run_combat(character: &mut Character) {
     let mut combat = CombatState::new();
@@ -1033,23 +1021,21 @@ fn run_combat(character: &mut Character) {
 
     while combat.active {
         // Player turn
-        if let Some(enemy) = combat.enemies.first_mut() {
-            let damage = calculate_damage("2d6+3", character.special.strength, false);
+        if let Some(enemy) = combat.enemies.iter_mut().find(|e| e.is_alive()) {
+            let damage = calculate_damage("2d6+3", 0, false);
             enemy.take_damage(damage);
             println!("Dealt {} damage to {}", damage, enemy.name);
         }
 
-        // Remove dead enemies
-        combat.remove_dead_enemies();
-
-        if combat.enemies.is_empty() {
+        if combat.all_enemies_dead() {
             println!("Victory!");
+            character.add_experience(combat.total_xp_reward());
             break;
         }
 
         // Enemy turn (simplified)
-        for enemy in &combat.enemies {
-            let damage = roll_dice(&enemy.damage);
+        for enemy in combat.enemies.iter().filter(|e| e.is_alive()) {
+            let damage = calculate_damage(&enemy.damage, 0, false);
             character.take_damage(damage);
             println!("{} dealt {} damage", enemy.name, damage);
         }
@@ -1069,46 +1055,56 @@ fn run_combat(character: &mut Character) {
 ### Working with Worldbook
 
 ```rust
-use fallout_dnd::game::worldbook::{Worldbook, Location, NPC, Event};
-use chrono::Utc;
+use fallout_dnd::game::worldbook::{Location, WorldEvent, Worldbook, NPC};
+use std::collections::HashMap;
 
 let mut worldbook = Worldbook::with_defaults();
 
 // Add a location
-let location = Location {
-    id: "ruins".to_string(),
-    name: "Abandoned Ruins".to_string(),
-    description: "Crumbling buildings covered in radioactive dust".to_string(),
-    visited: true,
-    visited_at: Some(Utc::now()),
-    notes: vec!["Found a stimpak here".to_string()],
-};
-worldbook.add_location(location);
+worldbook.add_location(Location {
+    id: "ruins".into(),
+    name: "Abandoned Ruins".into(),
+    name_lowercase: "".into(), // Filled in by add_location
+    description: "Crumbling buildings covered in radioactive dust".into(),
+    location_type: "ruin".into(),
+    npcs_present: vec![],
+    atmosphere: None,
+    first_visited: None,
+    last_visited: None,
+    visit_count: 0,
+    notes: vec!["Found a stimpak here".into()],
+    state: HashMap::new(),
+});
+worldbook.visit_location("ruins");
+worldbook.set_current_location(Some("ruins".into()));
 
 // Add an NPC
-let npc = NPC {
-    id: "doc_mitchell".to_string(),
-    name: "Doc Mitchell".to_string(),
-    description: "Friendly town doctor".to_string(),
-    faction: Some("Goodsprings".to_string()),
-    met: true,
-    relationship: 50,
-    notes: vec!["Saved my life".to_string()],
-};
-worldbook.add_npc(npc);
+worldbook.add_npc(NPC {
+    id: "doc_mitchell".into(),
+    name: "Doc Mitchell".into(),
+    name_lowercase: "".into(), // Filled in by add_npc
+    role: "doctor".into(),
+    personality: vec!["kind".into()],
+    current_location: Some("ruins".into()),
+    disposition: 50,
+    knowledge: vec![],
+    notes: "Saved my life".into(),
+    alive: true,
+});
 
 // Add an event
-let event = Event {
-    timestamp: Utc::now(),
-    description: "Discovered the ruins".to_string(),
-    location: Some("ruins".to_string()),
-    npcs: vec![],
-};
-worldbook.add_event(event);
+worldbook.add_event(WorldEvent {
+    timestamp: chrono::Utc::now().to_rfc3339().into(),
+    location: Some("ruins".into()),
+    event_type: "discovery".into(),
+    description: "Discovered the ruins".into(),
+    entities: vec![],
+});
 
 // Query worldbook
-println!("Locations: {}", worldbook.count_locations());
-println!("NPCs: {}", worldbook.count_npcs());
+println!("Locations: {}", worldbook.locations.len());
+println!("NPCs here: {}", worldbook.get_npcs_at_location("ruins").len());
+println!("{}", worldbook.build_context());
 ```
 
 ---
@@ -1132,21 +1128,21 @@ These functions are called frequently and have been optimized:
 
 ### Caching
 
-- AI responses cached with Moka (10-50x speedup)
+- Token counts and worldbook context cached with Moka
 - Token counting uses OnceLock singleton
 
 ---
 
 ## Thread Safety
 
-Most types are `Clone` but not `Send`/`Sync`. Use `Arc` for shared ownership across threads:
+`AIDungeonMaster` and `ExtractionAI` are cheap to clone (they share one HTTP client and its
+caches), so a background task can own its copy:
 
 ```rust
-let dm = Arc::new(AIDungeonMaster::new(config));
-let dm_clone = Arc::clone(&dm);
+let extractor = extractor.clone();
 
 tokio::spawn(async move {
-    dm_clone.generate_response(&game, "Hello").await
+    extractor.extract_entities("You meet Doc Mitchell.").await
 });
 ```
 
