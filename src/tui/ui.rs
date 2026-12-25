@@ -1306,12 +1306,21 @@ fn make_progress_bar(
 fn render_input_bar(f: &mut Frame, app: &App, area: Rect) {
     use crate::tui::theme::PipBoyTheme;
 
+    // Columns from the start of the line to the cursor, "> " included.
+    // cursor_position counts characters, and some take two columns
+    let before_cursor: String = app.input.chars().take(app.cursor_position).collect();
+    let cursor_column = 2 + Span::raw(before_cursor).width();
+    let visible_columns = area.width.saturating_sub(2) as usize;
+    let mut hidden_columns = 0;
+
     let (input_text, style) = if app.waiting_for_ai {
         // Show animated loading spinner
         let spinner_frame = app.loading_spinner.current();
         let text = format!("{} Waiting for Dungeon Master...", spinner_frame);
         (text, PipBoyTheme::loading())
     } else {
+        // Input longer than the bar: move it left to keep the cursor in view
+        hidden_columns = (cursor_column + 1).saturating_sub(visible_columns);
         (format!("> {}", app.input), PipBoyTheme::text())
     };
 
@@ -1320,13 +1329,17 @@ fn render_input_bar(f: &mut Frame, app: &App, area: Rect) {
         .border_style(PipBoyTheme::border())
         .border_type(BorderType::Double);
 
-    let paragraph = Paragraph::new(input_text).style(style).block(block);
+    let paragraph = Paragraph::new(input_text)
+        .style(style)
+        .block(block)
+        .scroll((0, hidden_columns as u16));
 
     f.render_widget(paragraph, area);
 
     // Set cursor position
     if !app.waiting_for_ai {
-        f.set_cursor_position((area.x + app.cursor_position as u16 + 3, area.y + 1));
+        let column = cursor_column.saturating_sub(hidden_columns) as u16;
+        f.set_cursor_position((area.x + 1 + column, area.y + 1));
     }
 }
 
@@ -1710,5 +1723,34 @@ mod tests {
             app.worldbook_browser.scroll_detail_down(100);
         }
         assert!(draw(&app, 100, 30).contains("note_39"));
+    }
+
+    #[test]
+    fn test_input_bar_follows_the_cursor() {
+        let mut app = test_app();
+        app.input = format!("I walk to {} gate", "the old rusty ".repeat(5));
+        app.move_cursor_end();
+        let screen = draw(&app, 80, 30);
+        assert!(screen.contains("rusty  gate"));
+        assert!(!screen.contains("> I walk"));
+
+        app.move_cursor_start();
+        assert!(draw(&app, 80, 30).contains("> I walk"));
+    }
+
+    #[test]
+    fn test_input_bar_cursor_column() {
+        // Accented letters take several bytes but one column, CJK characters two columns
+        for (input, columns) in [("cafe", 4), ("café", 4), ("你好", 4)] {
+            let mut app = test_app();
+            app.input = input.to_string();
+            app.move_cursor_end();
+
+            let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+            terminal.draw(|f| render(f, &app)).unwrap();
+            // Sidebar (35), border (1) and "> " (2) come first
+            let cursor = terminal.get_cursor_position().unwrap();
+            assert_eq!(cursor.x, 38 + columns, "{}", input);
+        }
     }
 }
