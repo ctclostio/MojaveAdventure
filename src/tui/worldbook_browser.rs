@@ -183,11 +183,11 @@ impl WorldbookBrowser {
         let mut locations: Vec<_> = worldbook.locations.iter().collect();
 
         // Sort by last visited (most recent first), then by name
-        locations.sort_by(|a, b| match (&b.1.last_visited, &a.1.last_visited) {
-            (Some(b_time), Some(a_time)) => b_time.cmp(a_time),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.1.name.cmp(&b.1.name),
+        // (None sorts below any date, so unvisited locations come last)
+        locations.sort_by(|a, b| {
+            b.1.last_visited
+                .cmp(&a.1.last_visited)
+                .then_with(|| a.1.name.cmp(&b.1.name))
         });
 
         locations
@@ -299,5 +299,45 @@ pub fn get_disposition_string(disposition: i32) -> (&'static str, &'static str) 
         d if d >= -25 => ("Cautious", "🟠"),
         d if d >= -75 => ("Hostile", "🔴"),
         _ => ("Hated", "💀"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn location(name: &str, last_visited: Option<&str>) -> Location {
+        Location {
+            id: name.into(),
+            name: name.into(),
+            name_lowercase: name.to_lowercase().into(),
+            description: "".into(),
+            location_type: "ruin".into(),
+            npcs_present: vec![],
+            atmosphere: None,
+            first_visited: None,
+            last_visited: last_visited.map(|time| time.into()),
+            visit_count: 0,
+            notes: vec![],
+            state: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn test_sorted_locations_visited_first() {
+        let mut worldbook = Worldbook::new();
+        worldbook.add_location(location("Beta", None));
+        worldbook.add_location(location("Alpha", None));
+        worldbook.add_location(location("Old", Some("2026-01-01T00:00:00+00:00")));
+        worldbook.add_location(location("New", Some("2026-02-01T00:00:00+00:00")));
+
+        let browser = WorldbookBrowser::new();
+        let names: Vec<&str> = browser
+            .get_sorted_locations(&worldbook)
+            .iter()
+            .map(|(_, location)| location.name.as_str())
+            .collect();
+
+        assert_eq!(names, ["New", "Old", "Alpha", "Beta"]);
     }
 }
