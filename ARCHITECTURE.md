@@ -330,7 +330,7 @@ Serialize GameState to JSON
       ↓
 Validate filename (prevent path traversal)
       ↓
-Write to saves/my_game.json
+Write to saves/my_game.json (through a temporary file)
       ↓
 Success confirmation
 
@@ -580,7 +580,7 @@ terminal.draw(|f| tui::ui::render(f, app))?;
 
 - **insta**: Snapshot testing for complex outputs
 - **proptest**: Property-based testing for invariants
-- **serial_test**: Serialize tests that share resources
+- **tempfile**: Gives each test its own temporary folder
 - **divan**: Fast benchmarking with allocation tracking
 
 ---

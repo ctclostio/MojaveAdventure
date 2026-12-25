@@ -111,9 +111,6 @@ insta = { version = "1.40", features = ["json", "yaml", "redactions"] }
 # Property-based testing - verify invariants
 proptest = "1.4"
 
-# Serialize tests - prevent race conditions
-serial_test = "3.2"
-
 # Fast benchmarking framework
 divan = "0.1"
 
@@ -169,18 +166,19 @@ proptest! {
 - Tests thousands of inputs per test
 - Shrinks failing cases to minimal example
 
-### serial_test - Test Serialization
+### tempfile - Temporary Folders
 
-**Purpose:** Run tests sequentially when they share resources.
+**Purpose:** Give every test that writes files its own folder, so that tests can run side by
+side and stay out of the player's `saves/`.
 
 **Example:**
 ```rust
-use serial_test::serial;
+use tempfile::tempdir;
 
 #[test]
-#[serial]
 fn test_save_file() {
-    // Tests that modify saves/ directory run sequentially
+    let dir = tempdir().unwrap(); // Deleted when the test ends
+    // Write below dir.path()
 }
 ```
 

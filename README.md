@@ -117,7 +117,7 @@ The first build will take a few minutes to compile dependencies.
 
 **Combat Mode:**
 - `attack <number>` - Attack enemy by number (e.g., "attack 1")
-- `use <item>` - Use an item from inventory
+- `use <item>` - Use an item from inventory, by the name shown there
 - `run` - Attempt to flee combat
 
 ### Tips
@@ -674,7 +674,7 @@ MIT License - Feel free to use and modify!
 - **insta** - Snapshot testing
 - **proptest** - Property-based testing
 - **divan** - Fast benchmarking
-- **serial_test** - Test serialization
+- **tempfile** - Temporary folders for tests
 
 ### Other
 - **Serde** - Serialization/deserialization
