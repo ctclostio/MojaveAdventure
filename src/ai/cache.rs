@@ -142,10 +142,13 @@ impl Default for WorldbookCache {
 
 /// Compute a hash of worldbook state for caching
 ///
-/// This hashes the essential worldbook state:
+/// This must cover everything `Worldbook::build_context()` reads, otherwise a
+/// changed worldbook is answered with the old cached text:
 /// - Number of locations, NPCs, events
 /// - Current location
-/// - Last modified timestamps
+/// - Location texts, visit counts and timestamps
+/// - NPC names, roles, whereabouts and dispositions
+/// - Latest events overall and at the current location
 pub fn hash_worldbook_state(worldbook: &crate::game::worldbook::Worldbook) -> u64 {
     use std::collections::hash_map::DefaultHasher;
 
@@ -162,13 +165,21 @@ pub fn hash_worldbook_state(worldbook: &crate::game::worldbook::Worldbook) -> u6
     // Hash location visit counts and timestamps (these change when worldbook is modified)
     for (id, location) in &worldbook.locations {
         id.hash(&mut hasher);
+        location.name.hash(&mut hasher);
+        location.location_type.hash(&mut hasher);
+        location.description.hash(&mut hasher);
+        location.atmosphere.hash(&mut hasher);
+        location.notes.hash(&mut hasher);
         location.visit_count.hash(&mut hasher);
         location.last_visited.hash(&mut hasher);
     }
 
-    // Hash NPC dispositions (can change during gameplay)
+    // Hash NPC details (can change during gameplay)
     for (id, npc) in &worldbook.npcs {
         id.hash(&mut hasher);
+        npc.name.hash(&mut hasher);
+        npc.role.hash(&mut hasher);
+        npc.current_location.hash(&mut hasher);
         npc.disposition.hash(&mut hasher);
         npc.alive.hash(&mut hasher);
     }
@@ -178,6 +189,13 @@ pub fn hash_worldbook_state(worldbook: &crate::game::worldbook::Worldbook) -> u6
     for event in recent_events {
         event.timestamp.hash(&mut hasher);
         event.event_type.hash(&mut hasher);
+    }
+
+    // Hash the events the context lists for the current location
+    if let Some(location_id) = &worldbook.current_location {
+        for event in worldbook.get_location_events(location_id, 3) {
+            event.description.hash(&mut hasher);
+        }
     }
 
     hasher.finish()
@@ -256,6 +274,70 @@ mod tests {
         let wb3 = Worldbook::with_defaults();
         let hash3 = hash_worldbook_state(&wb3);
         assert_ne!(hash1, hash3);
+    }
+
+    #[test]
+    fn test_hash_changes_with_context() {
+        use crate::game::worldbook::{WorldEvent, NPC};
+
+        let mut before = Worldbook::with_defaults();
+        before.set_current_location(Some("vault_13".into()));
+        before.add_npc(NPC {
+            id: "overseer".into(),
+            name: "Overseer".into(),
+            name_lowercase: "overseer".into(),
+            role: "leader".into(),
+            personality: vec![],
+            current_location: None,
+            disposition: 0,
+            knowledge: vec![],
+            notes: "".into(),
+            alive: true,
+        });
+        before.add_event(WorldEvent {
+            timestamp: "2161-12-05T00:00:00Z".into(),
+            location: Some("vault_13".into()),
+            event_type: "discovery".into(),
+            description: "The water chip failed".into(),
+            entities: vec![],
+        });
+
+        type Change = fn(&mut Worldbook);
+        let changes: [(&str, Change); 5] = [
+            ("npc arrives", |wb| {
+                wb.npcs.get_mut("overseer").unwrap().current_location = Some("vault_13".into())
+            }),
+            ("description", |wb| {
+                wb.locations.get_mut("vault_13").unwrap().description = "Flooded".into()
+            }),
+            ("atmosphere", |wb| {
+                wb.locations.get_mut("vault_13").unwrap().atmosphere = None
+            }),
+            ("note", |wb| {
+                wb.locations
+                    .get_mut("vault_13")
+                    .unwrap()
+                    .notes
+                    .push("Door is stuck".into())
+            }),
+            ("event text", |wb| {
+                wb.events[0].description = "The water chip was repaired".into()
+            }),
+        ];
+
+        for (what, change) in changes {
+            let mut after = before.clone();
+            assert_eq!(hash_worldbook_state(&before), hash_worldbook_state(&after));
+
+            change(&mut after);
+            assert_ne!(before.build_context(), after.build_context(), "{}", what);
+            assert_ne!(
+                hash_worldbook_state(&before),
+                hash_worldbook_state(&after),
+                "{}",
+                what
+            );
+        }
     }
 
     #[tokio::test]
