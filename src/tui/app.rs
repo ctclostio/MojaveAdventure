@@ -41,6 +41,9 @@ pub struct App {
     /// Current view mode (normal, inventory, worldbook, etc.)
     pub view_mode: ViewMode,
 
+    /// Whether the view was already switched for the current combat
+    combat_view_shown: bool,
+
     /// Scroll offset for the message log
     pub scroll_offset: usize,
 
@@ -146,6 +149,7 @@ impl App {
             message_log: VecDeque::new(),
             max_log_size: 100,
             view_mode: ViewMode::Normal,
+            combat_view_shown: false,
             scroll_offset: 0,
             waiting_for_ai: false,
             worldbook_browser: WorldbookBrowser::new(),
@@ -330,8 +334,14 @@ impl App {
     }
 
     /// Update view mode based on combat status
+    ///
+    /// Called before every draw. Combat takes over the view when it starts and replaces the
+    /// normal view, but leaves a view alone that the player opened during the fight.
     pub fn update_view_mode_for_combat(&mut self) {
-        if self.game_state.combat.active && self.view_mode != ViewMode::Combat {
+        let combat_started = self.game_state.combat.active && !self.combat_view_shown;
+        self.combat_view_shown = self.game_state.combat.active;
+
+        if combat_started || (self.game_state.combat.active && self.view_mode == ViewMode::Normal) {
             self.view_mode = ViewMode::Combat;
         } else if !self.game_state.combat.active && self.view_mode == ViewMode::Combat {
             self.view_mode = ViewMode::Normal;
@@ -1692,6 +1702,24 @@ mod tests {
             assert_eq!(app.input, command);
             assert_eq!(app.cursor_position, command.len());
         }
+    }
+
+    #[test]
+    fn test_views_can_be_opened_during_combat() {
+        let mut app = create_test_app();
+        app.game_state.combat.active = true;
+        app.update_view_mode_for_combat();
+        assert_eq!(app.view_mode, ViewMode::Combat);
+
+        // Opened by the player: stays until it is closed
+        app.set_view_mode(ViewMode::Equipment);
+        app.update_view_mode_for_combat();
+        assert_eq!(app.view_mode, ViewMode::Equipment);
+
+        // Closing it goes back to the fight
+        app.set_view_mode(ViewMode::Normal);
+        app.update_view_mode_for_combat();
+        assert_eq!(app.view_mode, ViewMode::Combat);
     }
 
     #[test]
