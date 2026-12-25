@@ -81,8 +81,8 @@ fn load_from_dir(saves_dir: &Path, filename: &str) -> Result<GameState> {
     let save_path = saves_dir.join(format!("{}.json", filename));
 
     // Final safety check: ensure the canonical path is within saves/
-    let canonical_save = save_path.canonicalize().unwrap_or(save_path.clone());
-    let canonical_saves = saves_dir.canonicalize().unwrap_or(saves_dir.to_path_buf());
+    let canonical_save = save_path.canonicalize().map_err(GameError::from)?;
+    let canonical_saves = saves_dir.canonicalize().map_err(GameError::from)?;
 
     if !canonical_save.starts_with(&canonical_saves) {
         return Err(
@@ -274,8 +274,13 @@ mod tests {
         let dir = tempdir().unwrap();
         let saves_dir = dir.path().join("saves");
 
-        let result = load_from_dir(&saves_dir, "nonexistent_file_12345");
-        assert!(result.is_err());
+        // Missing, not a path traversal attempt - with and without the directory
+        let error = load_from_dir(&saves_dir, "nonexistent_file_12345").unwrap_err();
+        assert!(error.to_string().starts_with("Save file error"));
+
+        fs::create_dir(&saves_dir).unwrap();
+        let error = load_from_dir(&saves_dir, "nonexistent_file_12345").unwrap_err();
+        assert!(error.to_string().starts_with("Save file error"));
     }
 
     #[test]
