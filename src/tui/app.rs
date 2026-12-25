@@ -919,7 +919,7 @@ impl App {
         result = result
             .split(". ")
             .filter(|sentence| {
-                let total = sentence.len();
+                let total = sentence.chars().count();
                 if total == 0 {
                     return false;
                 }
@@ -2232,5 +2232,16 @@ mod tests {
         );
         let content = "Ⱥ door etc é fell.";
         assert_eq!(App::strip_meta_commentary_sentences(content), content);
+    }
+
+    #[test]
+    fn test_clean_degenerate_punctuation_counts_characters() {
+        // Three bytes per character must not make plain text look like punctuation
+        let content = "你打开了门,里面很黑。你听见声音。";
+        assert_eq!(App::clean_degenerate_punctuation(content), content);
+        assert_eq!(
+            App::clean_degenerate_punctuation("A door opens. -- // --"),
+            "A door opens"
+        );
     }
 }
