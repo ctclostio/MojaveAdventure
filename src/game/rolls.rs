@@ -315,11 +315,12 @@ fn get_modifier(character: &Character, name: &str) -> (String, i32) {
     let lower = name.to_lowercase();
 
     // Check skills first
-    if lower.contains("small") || lower.contains("gun") || lower.contains("firearms") {
-        return ("Small Guns".to_string(), character.skills.small_guns as i32);
-    }
+    // Big Guns goes first: "big guns" also contains "gun"
     if lower.contains("big") || lower.contains("heavy") {
         return ("Big Guns".to_string(), character.skills.big_guns as i32);
+    }
+    if lower.contains("small") || lower.contains("gun") || lower.contains("firearms") {
+        return ("Small Guns".to_string(), character.skills.small_guns as i32);
     }
     if lower.contains("energy") {
         return (
@@ -350,6 +351,29 @@ fn get_modifier(character: &Character, name: &str) -> (String, i32) {
     }
     if lower.contains("repair") || lower.contains("fix") {
         return ("Repair".to_string(), character.skills.repair as i32);
+    }
+    if lower.contains("barter") {
+        return ("Barter".to_string(), character.skills.barter as i32);
+    }
+    if lower.contains("throwing") {
+        return ("Throwing".to_string(), character.skills.throwing as i32);
+    }
+    if lower.contains("doctor") {
+        return ("Doctor".to_string(), character.skills.doctor as i32);
+    }
+    // The DM prompt offers Medicine, Survival and Explosives, which the character
+    // sheet holds under their classic names: First Aid, Outdoorsman and Traps
+    if lower.contains("first aid") || lower.contains("medicine") {
+        return ("First Aid".to_string(), character.skills.first_aid as i32);
+    }
+    if lower.contains("outdoorsman") || lower.contains("survival") {
+        return (
+            "Outdoorsman".to_string(),
+            character.skills.outdoorsman as i32,
+        );
+    }
+    if lower.contains("traps") || lower.contains("explosives") {
+        return ("Traps".to_string(), character.skills.traps as i32);
     }
 
     // Check SPECIAL stats
@@ -870,30 +894,36 @@ mod tests {
             },
         );
 
+        let skills = &character.skills;
         let skills_to_test = vec![
-            "small guns",
-            "big guns",
-            "energy weapons",
-            "melee weapons",
-            "unarmed",
-            "speech",
-            "sneak",
-            "lockpick",
-            "science",
-            "repair",
-            "barter",
-            "explosives",
-            "medicine",
-            "survival",
-            "throwing",
-            "first aid",
-            "doctor",
-            "outdoorsman",
+            ("small guns", "Small Guns", skills.small_guns),
+            ("big guns", "Big Guns", skills.big_guns),
+            ("energy weapons", "Energy Weapons", skills.energy_weapons),
+            ("melee weapons", "Melee Weapons", skills.melee_weapons),
+            ("unarmed", "Unarmed", skills.unarmed),
+            ("speech", "Speech", skills.speech),
+            ("sneak", "Sneak", skills.sneak),
+            ("lockpick", "Lockpick", skills.lockpick),
+            ("science", "Science", skills.science),
+            ("repair", "Repair", skills.repair),
+            ("barter", "Barter", skills.barter),
+            ("explosives", "Traps", skills.traps),
+            ("medicine", "First Aid", skills.first_aid),
+            ("survival", "Outdoorsman", skills.outdoorsman),
+            ("throwing", "Throwing", skills.throwing),
+            ("first aid", "First Aid", skills.first_aid),
+            ("doctor", "Doctor", skills.doctor),
+            ("outdoorsman", "Outdoorsman", skills.outdoorsman),
         ];
 
-        for skill in skills_to_test {
-            let (name, _modifier) = get_modifier(&character, skill);
-            assert!(!name.is_empty(), "Should recognize skill: {}", skill);
+        for (skill, expected_name, expected_value) in skills_to_test {
+            let (name, modifier) = get_modifier(&character, skill);
+            assert_eq!(name, expected_name, "Wrong skill for: {}", skill);
+            assert_eq!(
+                modifier, expected_value as i32,
+                "Wrong modifier for {}",
+                skill
+            );
         }
     }
 
