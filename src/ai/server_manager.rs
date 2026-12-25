@@ -262,83 +262,96 @@ impl ServerManager {
 
     /// Check if a server is responding at the given URL
     async fn is_server_running(&self, url: &str) -> bool {
+        Self::health_status(url)
+            .await
+            .is_some_and(|status| status.is_success())
+    }
+
+    /// Status of the health endpoint, or None if nothing answers at the URL
+    async fn health_status(url: &str) -> Option<reqwest::StatusCode> {
         let health_url = format!("{}/health", url);
         let client = reqwest::Client::new();
 
-        match client
+        client
             .get(&health_url)
             .timeout(Duration::from_secs(2))
             .send()
             .await
-        {
-            Ok(response) => response.status().is_success(),
-            Err(_) => false,
-        }
+            .ok()
+            .map(|response| response.status())
     }
 
     /// Wait for all started servers to be ready to accept requests
-    async fn wait_for_servers_ready(&self) -> Result<()> {
+    async fn wait_for_servers_ready(&mut self) -> Result<()> {
         let max_wait = Duration::from_secs(60); // Wait up to 60 seconds
         let check_interval = Duration::from_secs(2);
         let start = std::time::Instant::now();
 
         // Determine which servers we need to wait for
-        let mut servers_to_check = Vec::new();
+        let mut waiting: Vec<(&ServerConfig, &mut Child)> = Vec::new();
 
-        if self.narrative_process.is_some() {
-            if let Some(config) = &self.narrative_config {
-                servers_to_check.push((&config.url, &config.name));
-            }
+        if let (Some(config), Some(process)) = (&self.narrative_config, &mut self.narrative_process)
+        {
+            waiting.push((config, process));
         }
 
-        if self.extraction_process.is_some() {
-            if let Some(config) = &self.extraction_config {
-                servers_to_check.push((&config.url, &config.name));
-            }
+        if let (Some(config), Some(process)) =
+            (&self.extraction_config, &mut self.extraction_process)
+        {
+            waiting.push((config, process));
         }
 
-        if servers_to_check.is_empty() {
-            return Ok(());
-        }
+        let mut exited_servers: Vec<&str> = Vec::new();
 
-        let mut ready_servers = vec![false; servers_to_check.len()];
-
-        while start.elapsed() < max_wait {
+        while !waiting.is_empty() && start.elapsed() < max_wait {
             // Check each server
-            for (i, (url, name)) in servers_to_check.iter().enumerate() {
-                if !ready_servers[i] && self.is_server_running(url).await {
-                    tracing::info!("{} server is ready", name);
-                    ready_servers[i] = true;
+            let mut still_waiting = Vec::new();
+            for (config, process) in waiting {
+                let exited = matches!(process.try_wait(), Ok(Some(_)));
+
+                match Self::health_status(&config.url).await {
+                    Some(status) if status.is_success() => {
+                        tracing::info!("{} server is ready", config.name);
+                    }
+                    // Our process is gone and nobody else is loading a model at that URL
+                    None if exited => {
+                        tracing::error!("{} server exited during startup", config.name);
+                        exited_servers.push(&config.name);
+                    }
+                    _ => still_waiting.push((config, process)),
                 }
             }
+            waiting = still_waiting;
 
-            // If all servers are ready, we're done
-            if ready_servers.iter().all(|&ready| ready) {
-                tracing::info!("All AI servers are ready");
-                return Ok(());
+            if !waiting.is_empty() {
+                sleep(check_interval).await;
             }
+        }
 
-            sleep(check_interval).await;
+        if !exited_servers.is_empty() {
+            return Err(GameError::AIConnectionError(format!(
+                "Servers exited during startup: {:?}. Check that model files exist and see the server-<port>.log files in llama-cpp/.",
+                exited_servers
+            ))
+            .into());
         }
 
         // Check which servers failed to start
-        let failed_servers: Vec<&str> = servers_to_check
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (_, name))| {
-                if !ready_servers[i] {
-                    Some(name.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect();
+        if !waiting.is_empty() {
+            let failed_servers: Vec<&str> = waiting
+                .iter()
+                .map(|(config, _)| config.name.as_str())
+                .collect();
 
-        Err(GameError::AIConnectionError(format!(
-            "Timeout waiting for servers to start: {:?}. Check that model files exist and llama-server is compatible.",
-            failed_servers
-        ))
-        .into())
+            return Err(GameError::AIConnectionError(format!(
+                "Timeout waiting for servers to start: {:?}. Check that model files exist and llama-server is compatible.",
+                failed_servers
+            ))
+            .into());
+        }
+
+        tracing::info!("All AI servers are ready");
+        Ok(())
     }
 
     /// Stop all running servers
@@ -416,5 +429,27 @@ mod tests {
         assert!(has(&disabled, "--no-mmap"));
         assert!(has(&disabled, "--no-cont-batching"));
         assert!(!has(&disabled, "--cont-batching"));
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_wait_stops_when_server_exits() {
+        // A port nothing listens on: bound once to reserve a free one, then released
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let config = test_config(&format!("http://127.0.0.1:{}", port));
+
+        let mut manager = ServerManager::new(Some(config), None);
+        let mut process = Command::new("false").spawn().unwrap();
+        process.wait().unwrap();
+        manager.narrative_process = Some(process);
+
+        let start = std::time::Instant::now();
+        let error = manager.wait_for_servers_ready().await.unwrap_err();
+
+        assert!(error.to_string().contains("exited during startup"));
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 }
