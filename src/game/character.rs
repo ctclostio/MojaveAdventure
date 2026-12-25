@@ -334,8 +334,9 @@ impl Character {
         // Apply the effect
         let message = match effect {
             super::items::ConsumableEffect::Healing(amount) => {
+                let old_hp = self.current_hp;
                 self.heal(amount);
-                format!("Healed {} HP", amount)
+                format!("Healed {} HP", (self.current_hp - old_hp).max(0))
             }
             super::items::ConsumableEffect::RadAway(amount) => {
                 format!("Removed {} rads", amount)

@@ -147,6 +147,15 @@ fn test_healing_doesnt_exceed_max_hp() {
 }
 
 #[test]
+fn test_healing_message_reports_hp_gained() {
+    let mut character = create_test_character("Test");
+    character.current_hp = character.max_hp - 5;
+
+    // The stimpak is worth 30 HP, but only 5 are missing
+    assert_eq!(character.use_consumable("stimpak").unwrap(), "Healed 5 HP");
+}
+
+#[test]
 fn test_get_equipped_weapon_damage() {
     let character = create_test_character("Test");
 
