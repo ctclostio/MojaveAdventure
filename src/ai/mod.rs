@@ -292,20 +292,21 @@ impl AIDungeonMaster {
     /// Build the prompt with game context (with caching)
     ///
     /// Uses WorldbookCache to cache expensive worldbook context building (~20x speedup).
+    /// Drops the oldest conversation turns when the prompt would not fit the context window.
     async fn build_prompt(&self, game_state: &GameState, player_action: &str) -> String {
-        let mut prompt = String::with_capacity(4096);
+        let mut system = String::with_capacity(4096);
 
         // System prompt from template
         match templates::render_system_prompt() {
             Ok(system_prompt) => {
-                prompt.push_str(&system_prompt);
-                prompt.push_str("\n\n");
+                system.push_str(&system_prompt);
+                system.push_str("\n\n");
             }
             Err(e) => {
                 // Fallback to config system prompt if template fails
                 tracing::error!("Failed to render system prompt template: {}", e);
-                prompt.push_str(&self.config.system_prompt);
-                prompt.push_str("\n\n");
+                system.push_str(&self.config.system_prompt);
+                system.push_str("\n\n");
             }
         }
 
@@ -325,7 +326,7 @@ impl AIDungeonMaster {
         };
 
         // Get conversation history
-        let conversation_history = if !game_state.conversation.is_empty() {
+        let mut conversation_history = if !game_state.conversation.is_empty() {
             Self::get_conversation_messages(&game_state.conversation)
         } else if !game_state.story.is_empty() {
             // Fallback for old save files
@@ -334,26 +335,8 @@ impl AIDungeonMaster {
             Vec::new()
         };
 
-        // Render context template
-        match templates::render_context(
-            Some(&character_ctx),
-            Some(&inventory_items),
-            combat_ctx.as_ref(),
-            Some(&conversation_history),
-        ) {
-            Ok(context) => prompt.push_str(&context),
-            Err(e) => {
-                tracing::error!("Failed to render context template: {}", e);
-                // Fallback to old methods if template fails
-                prompt.push_str(&Self::build_character_section(&game_state.character));
-                prompt.push_str(&Self::build_inventory_section(
-                    &game_state.character.inventory,
-                ));
-            }
-        }
-
-        // Location and worldbook (with caching)
-        prompt.push_str(&format!("Location: {}\n\n", game_state.location));
+        // Location, worldbook (with caching) and current player action
+        let mut ending = format!("Location: {}\n\n", game_state.location);
 
         // Use WorldbookCache to cache expensive worldbook.build_context() calls
         let worldbook_hash = cache::hash_worldbook_state(&game_state.worldbook);
@@ -363,26 +346,67 @@ impl AIDungeonMaster {
             .await;
 
         if !worldbook_context.is_empty() {
-            prompt.push_str(&worldbook_context);
-            prompt.push('\n');
+            ending.push_str(&worldbook_context);
+            ending.push('\n');
         }
 
-        // Current player action
-        prompt.push_str(&format!(">>> PLAYER: {}\n\n>>> DM (YOU):", player_action));
+        ending.push_str(&format!(">>> PLAYER: {}\n\n>>> DM (YOU):", player_action));
 
-        // Warn if prompt is using >75% of context window (leaving room for response)
-        let estimated_tokens = self.estimate_tokens(&prompt).await;
-        let warning_threshold = (self.config.context_window as f32 * 0.75) as usize;
-        if estimated_tokens > warning_threshold {
-            tracing::warn!(
-                "Large prompt detected: {} tokens ({}% of {} token context window). Consider reducing worldbook or conversation history.",
+        // Keep the prompt within 75% of the context window (leaving room for response)
+        let context_window = self.context_window();
+        let token_limit = (context_window as f32 * 0.75) as usize;
+
+        loop {
+            // Render context template
+            let context = match templates::render_context(
+                Some(&character_ctx),
+                Some(&inventory_items),
+                combat_ctx.as_ref(),
+                Some(&conversation_history),
+            ) {
+                Ok(context) => context,
+                Err(e) => {
+                    tracing::error!("Failed to render context template: {}", e);
+                    // Fallback to old methods if template fails
+                    Self::build_character_section(&game_state.character)
+                        + &Self::build_inventory_section(&game_state.character.inventory)
+                }
+            };
+
+            let prompt = format!("{}{}{}", system, context, ending);
+            let estimated_tokens = self.estimate_tokens(&prompt).await;
+            if estimated_tokens <= token_limit {
+                return prompt;
+            }
+
+            if conversation_history.is_empty() {
+                tracing::warn!(
+                    "Large prompt detected: {} tokens ({}% of {} token context window). Consider reducing worldbook or raising the context window.",
+                    estimated_tokens,
+                    (estimated_tokens as f32 / context_window as f32 * 100.0) as usize,
+                    context_window
+                );
+                return prompt;
+            }
+
+            tracing::debug!(
+                "Prompt is {} tokens (limit {}), dropping oldest conversation turn",
                 estimated_tokens,
-                (estimated_tokens as f32 / self.config.context_window as f32 * 100.0) as usize,
-                self.config.context_window
+                token_limit
             );
+            conversation_history.remove(0);
         }
+    }
 
-        prompt
+    /// Context window the server really has: one we start ourselves gets `narrative_ctx_size`
+    fn context_window(&self) -> i32 {
+        if self.config.auto_start {
+            self.config
+                .context_window
+                .min(self.config.narrative_ctx_size)
+        } else {
+            self.config.context_window
+        }
     }
 
     /// Build character context for templates
@@ -542,5 +566,44 @@ mod tests {
             Some("out of memory".to_string())
         );
         assert_eq!(message(r#"{"other":1}"#), None);
+    }
+
+    #[tokio::test]
+    async fn test_prompt_drops_oldest_turns_to_fit_context_window() {
+        use crate::game::character::{Character, Special};
+
+        let mut game = GameState::new(Character::new("Tester".to_string(), Special::new()));
+        for turn in 0..5 {
+            game.conversation
+                .add_player_turn(format!("player turn {}", turn));
+            game.conversation.add_dm_turn(format!(
+                "dm turn {} {}",
+                turn,
+                "wasteland dust ".repeat(600)
+            ));
+        }
+
+        let config = crate::config::Config::default().llama;
+        let limit = config.context_window as usize * 3 / 4;
+        let dm = AIDungeonMaster::new(config);
+        let prompt = dm.build_prompt(&game, "I open the door").await;
+
+        assert!(dm.estimate_tokens(&prompt).await <= limit);
+        assert!(!prompt.contains("player turn 0"));
+        assert!(prompt.contains("dm turn 4"));
+        assert!(prompt.ends_with(">>> PLAYER: I open the door\n\n>>> DM (YOU):"));
+    }
+
+    #[tokio::test]
+    async fn test_prompt_keeps_short_conversation() {
+        use crate::game::character::{Character, Special};
+
+        let mut game = GameState::new(Character::new("Tester".to_string(), Special::new()));
+        game.conversation.add_player_turn("first words".to_string());
+
+        let dm = AIDungeonMaster::new(crate::config::Config::default().llama);
+        let prompt = dm.build_prompt(&game, "I wait").await;
+
+        assert!(prompt.contains("first words"));
     }
 }
