@@ -1369,7 +1369,6 @@ impl App {
     }
 
     /// Reset the game to start a new playthrough
-    #[allow(dead_code)]
     pub fn restart_game(&mut self) {
         // Create a new character with the same name and SPECIAL stats
         let character_name = self.game_state.character.name.to_string();

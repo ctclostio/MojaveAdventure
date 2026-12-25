@@ -183,6 +183,12 @@ async fn handle_key_event(
         return handle_equipment_keys(app, key);
     }
 
+    // The game over screen offers only restart and quit
+    if app.view_mode == crate::tui::app::ViewMode::GameOver {
+        handle_game_over_keys(app, key);
+        return Ok(());
+    }
+
     match key.code {
         // Quit
         KeyCode::Char('c')
@@ -256,6 +262,22 @@ async fn handle_key_event(
     }
 
     Ok(())
+}
+
+/// Handle keyboard events on the game over screen
+fn handle_game_over_keys(app: &mut App, key: KeyEvent) {
+    match key.code {
+        KeyCode::Char('r') | KeyCode::Char('R') => app.restart_game(),
+        KeyCode::Char('q') | KeyCode::Char('Q') => app.should_quit = true,
+        KeyCode::Char('c')
+            if key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+        {
+            app.should_quit = true;
+        }
+        _ => {}
+    }
 }
 
 /// Handle keyboard events when in worldbook view
@@ -1051,5 +1073,38 @@ mod loop_tests {
         assert!(!log_contains(&app, "Victory"));
         assert!(app.death_info.is_some());
         assert_eq!(app.view_mode, ViewMode::GameOver);
+    }
+
+    fn test_ai() -> AIDungeonMaster {
+        AIDungeonMaster::new(Config::default().llama)
+    }
+
+    async fn press(app: &mut App, code: KeyCode) {
+        handle_key_event(app, KeyEvent::from(code), &test_ai())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_game_over_r_restarts() {
+        let mut app = app_after_deadly_attack();
+
+        // Esc must not lead back into the game with a dead character
+        press(&mut app, KeyCode::Esc).await;
+        assert_eq!(app.view_mode, ViewMode::GameOver);
+
+        press(&mut app, KeyCode::Char('r')).await;
+        assert_eq!(app.view_mode, ViewMode::Normal);
+        assert!(app.game_state.character.is_alive());
+        assert!(app.death_info.is_none());
+        assert_eq!(app.input, "");
+    }
+
+    #[tokio::test]
+    async fn test_game_over_q_quits() {
+        let mut app = app_after_deadly_attack();
+
+        press(&mut app, KeyCode::Char('Q')).await;
+        assert!(app.should_quit);
     }
 }
