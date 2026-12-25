@@ -26,7 +26,7 @@ pub struct App {
     /// Current input buffer (what the user is typing)
     pub input: String,
 
-    /// Input cursor position
+    /// Input cursor position, counted in characters (not bytes)
     pub cursor_position: usize,
 
     /// Game state reference
@@ -236,16 +236,26 @@ impl App {
 
     /// Handle character input
     pub fn enter_char(&mut self, c: char) {
-        self.input.insert(self.cursor_position, c);
+        let byte_pos = self.byte_index(self.cursor_position);
+        self.input.insert(byte_pos, c);
         self.cursor_position += 1;
     }
 
     /// Handle backspace
     pub fn delete_char(&mut self) {
         if self.cursor_position > 0 {
-            self.input.remove(self.cursor_position - 1);
+            let byte_pos = self.byte_index(self.cursor_position - 1);
+            self.input.remove(byte_pos);
             self.cursor_position -= 1;
         }
+    }
+
+    /// Byte offset in `input` of the character at `char_pos` (end of input if past it)
+    fn byte_index(&self, char_pos: usize) -> usize {
+        self.input
+            .char_indices()
+            .nth(char_pos)
+            .map_or(self.input.len(), |(i, _)| i)
     }
 
     /// Move cursor left
@@ -257,7 +267,7 @@ impl App {
 
     /// Move cursor right
     pub fn move_cursor_right(&mut self) {
-        if self.cursor_position < self.input.len() {
+        if self.cursor_position < self.input.chars().count() {
             self.cursor_position += 1;
         }
     }
@@ -269,7 +279,7 @@ impl App {
 
     /// Move cursor to end
     pub fn move_cursor_end(&mut self) {
-        self.cursor_position = self.input.len();
+        self.cursor_position = self.input.chars().count();
     }
 
     /// Get the current input and clear it
@@ -2069,5 +2079,36 @@ mod tests {
         let result = App::remove_repetitions(input);
         // Should detect the pattern and truncate
         assert!(result.len() < input.len());
+    }
+
+    #[test]
+    fn test_input_handling_multibyte() {
+        let mut app = create_test_app();
+        for c in "café né".chars() {
+            app.enter_char(c);
+        }
+        assert_eq!(app.input, "café né");
+        assert_eq!(app.cursor_position, 7);
+
+        // Edit in the middle, right after the first 'é'
+        app.move_cursor_start();
+        for _ in 0..4 {
+            app.move_cursor_right();
+        }
+        app.delete_char();
+        app.enter_char('ë');
+        assert_eq!(app.input, "cafë né");
+
+        // End is the last character, not the byte length
+        app.move_cursor_end();
+        app.move_cursor_right();
+        assert_eq!(app.cursor_position, 7);
+        app.delete_char();
+        assert_eq!(app.input, "cafë n");
+
+        // Recalled history puts the cursor at the end in characters as well
+        app.add_to_history("jalapeño");
+        app.history_up();
+        assert_eq!(app.cursor_position, 8);
     }
 }
