@@ -1524,14 +1524,15 @@ impl App {
             return;
         }
 
+        // Spelled as handle_player_input expects them, without a slash
         let commands = vec![
-            "/help",
-            "/quit",
-            "/inventory",
-            "/stats",
-            "/worldbook",
-            "/equip",
-            "/save",
+            "help",
+            "quit",
+            "inventory",
+            "stats",
+            "worldbook",
+            "equip",
+            "save",
             "look",
             "status",
             "north",
@@ -1678,6 +1679,19 @@ mod tests {
         app.game_state.combat.active = false;
         app.update_view_mode_for_combat();
         assert_eq!(app.view_mode, ViewMode::Normal);
+    }
+
+    #[test]
+    fn test_tab_complete_gives_working_commands() {
+        for (typed, command) in [("he", "help"), ("inv", "inventory"), ("wo", "worldbook")] {
+            let mut app = create_test_app();
+            for c in typed.chars() {
+                app.enter_char(c);
+            }
+            app.tab_complete();
+            assert_eq!(app.input, command);
+            assert_eq!(app.cursor_position, command.len());
+        }
     }
 
     #[test]
