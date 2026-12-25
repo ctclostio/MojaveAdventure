@@ -193,17 +193,15 @@ Output JSON:"#,
     /// Parse extraction response
     pub fn parse_extraction(&self, content: &str) -> Result<ExtractedEntities> {
         // Try to find JSON in the response
-        let json_str = if let Some(start) = content.find('{') {
-            if let Some(end) = content.rfind('}') {
-                &content[start..=end]
-            } else {
-                content
-            }
-        } else {
-            content
+        let json_str = match content.find('{') {
+            Some(start) => &content[start..],
+            None => content,
         };
 
-        serde_json::from_str(json_str).map_err(|e| {
+        // Read only the first JSON object: the model often keeps going after it
+        // (more examples, comments), and that text may contain braces too
+        let mut deserializer = serde_json::Deserializer::from_str(json_str);
+        ExtractedEntities::deserialize(&mut deserializer).map_err(|e| {
             anyhow!(
                 "Failed to parse extraction JSON: {}. Content: {}",
                 e,
@@ -373,6 +371,35 @@ mod tests {
         assert_eq!(entities.locations.len(), 1);
         assert_eq!(entities.locations[0].name, "Vault 101");
         assert_eq!(entities.locations[0].location_type, "vault");
+    }
+
+    #[test]
+    fn test_parse_extraction_ignores_text_with_braces_after_json() {
+        let extractor = ExtractionAI::new("http://localhost:8081".to_string());
+
+        // Completion models carry on with another example after the answer
+        let content = r#"{
+            "locations": [{"name": "Megaton", "description": "Town {walled}", "location_type": "settlement"}],
+            "npcs": [],
+            "events": []
+        }
+
+        Example 3:
+        Output:
+        {"locations": [], "npcs": [], "events": []}"#;
+
+        let entities = extractor.parse_extraction(content).unwrap();
+        assert_eq!(entities.locations.len(), 1);
+        assert_eq!(entities.locations[0].name, "Megaton");
+    }
+
+    #[test]
+    fn test_parse_extraction_closing_brace_before_opening() {
+        let extractor = ExtractionAI::new("http://localhost:8081".to_string());
+
+        // Stray brace, then an answer cut off by n_predict: no '}' after the '{'
+        let result = extractor.parse_extraction(r#"} {"locations": ["#);
+        assert!(result.is_err());
     }
 
     #[test]
