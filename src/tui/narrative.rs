@@ -217,7 +217,9 @@ fn parse_narrative_content(content: &str) -> Vec<NarrativeSection> {
             || line.starts_with("* ")
             || (line.len() > 2
                 && line.chars().next().unwrap().is_numeric()
-                && line.chars().nth(1) == Some('.'))
+                && line.chars().nth(1) == Some('.')
+                // "1. First" or "1.First", but not "3.5 caps"
+                && !line.chars().nth(2).is_some_and(|c| c.is_numeric()))
         {
             let bullet_text = if let Some(text) = line.strip_prefix("• ") {
                 text.trim().to_string()
@@ -752,6 +754,19 @@ mod tests {
                 assert_eq!(items[2], "Third");
             }
             _ => panic!("Expected bullet list section"),
+        }
+    }
+
+    #[test]
+    fn test_parse_narrative_content_decimal_is_not_a_list() {
+        let sections = parse_narrative_content("2.5 meters of rubble block the door");
+
+        assert_eq!(sections.len(), 1);
+        match &sections[0] {
+            NarrativeSection::Text(text) => {
+                assert_eq!(text, "2.5 meters of rubble block the door")
+            }
+            _ => panic!("Expected text section"),
         }
     }
 
