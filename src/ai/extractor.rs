@@ -26,7 +26,11 @@ struct ExtractionResponse {
 }
 
 /// Extracted entities from AI narrative
+///
+/// The model may leave out a category it found nothing for, so a missing list
+/// counts as empty instead of discarding the others.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ExtractedEntities {
     pub locations: Vec<ExtractedLocation>,
     pub npcs: Vec<ExtractedNPC>,
@@ -352,6 +356,20 @@ mod tests {
 
         assert!(entities.locations.is_empty());
         assert!(entities.npcs.is_empty());
+        assert!(entities.events.is_empty());
+    }
+
+    #[test]
+    fn test_parse_extraction_with_missing_category() {
+        let extractor = ExtractionAI::new("http://localhost:8081".to_string());
+
+        let json = r#"{
+            "npcs": [{"name": "Marcus", "role": "trader", "personality": ["gruff"], "location": null}]
+        }"#;
+
+        let entities = extractor.parse_extraction(json).unwrap();
+        assert_eq!(entities.npcs.len(), 1);
+        assert!(entities.locations.is_empty());
         assert!(entities.events.is_empty());
     }
 
