@@ -1157,7 +1157,7 @@ fn render_sheet_skills(f: &mut Frame, character: &Character, area: Rect) {
         ("Sneak", skills.sneak),
         ("Doctor", skills.doctor),
     ];
-    skill_list.sort_by(|a, b| b.1.cmp(&a.1));
+    skill_list.sort_by_key(|skill| std::cmp::Reverse(skill.1));
     let top_skills: Vec<_> = skill_list.into_iter().take(4).collect();
 
     let mut lines = vec![
