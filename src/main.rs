@@ -26,6 +26,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 async fn main() {
     // Initialize logging
     init_logging();
+    install_panic_hook();
 
     tracing::info!("Starting Fallout D&D game");
 
@@ -217,6 +218,29 @@ async fn main() {
     }
 
     tracing::info!("Game exited normally");
+}
+
+/// Give the terminal back before a panic message is printed
+///
+/// Otherwise the message goes to the alternate screen and vanishes with it, and
+/// the shell is left in raw mode with mouse reporting on.
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // The game runs on the main thread; a panic in a background task doesn't end it
+        if std::thread::current().name() == Some("main")
+            && crossterm::terminal::is_raw_mode_enabled().unwrap_or(false)
+        {
+            let _ = crossterm::terminal::disable_raw_mode();
+            let _ = crossterm::execute!(
+                std::io::stdout(),
+                crossterm::event::DisableMouseCapture,
+                crossterm::terminal::LeaveAlternateScreen,
+                crossterm::cursor::Show
+            );
+        }
+        default_hook(info);
+    }));
 }
 
 /// Where console log lines go: nowhere while the TUI or the stat allocator owns
