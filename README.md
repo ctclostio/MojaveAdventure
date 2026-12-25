@@ -1,6 +1,6 @@
 # Fallout DnD - AI Dungeon Master
 
-[![Code Coverage](https://img.shields.io/badge/coverage-45.11%25-yellow)](https://github.com/your-username/FalloutDnD/actions/workflows/rust.yml)
+[![Code Coverage](https://img.shields.io/badge/coverage-45.11%25-yellow)](https://github.com/ctclostio/MojaveAdventure/actions/workflows/rust.yml)
 
 A terminal-based RPG set in the Fallout universe, powered by AI dungeon master using llama.cpp.
 
@@ -30,12 +30,9 @@ A terminal-based RPG set in the Fallout universe, powered by AI dungeon master u
    git clone https://github.com/ggerganov/llama.cpp
    cd llama.cpp
 
-   # Build (Windows with CMake)
+   # Build (needs CMake)
    cmake -B build
    cmake --build build --config Release
-
-   # Or build (Linux/Mac)
-   make
    ```
 
 3. **A GGUF Model** - Download a suitable model:
@@ -71,19 +68,19 @@ autosave_interval = 5  # minutes (0 to disable)
 **Windows:**
 ```bash
 cd path\to\llama.cpp\build\bin\Release
-llama-server.exe -m path\to\your\model.gguf --port 8080 -c 2048 --threads 4
+llama-server.exe -m path\to\your\model.gguf --port 8080 -c 8192 --threads 4
 ```
 
 **Linux/Mac:**
 ```bash
 cd path/to/llama.cpp
-./llama-server -m path/to/your/model.gguf --port 8080 -c 2048 --threads 4
+./build/bin/llama-server -m path/to/your/model.gguf --port 8080 -c 8192 --threads 4
 ```
 
 **Important flags:**
 - `-m <model>` - Path to your GGUF model file
 - `--port 8080` - Port to run on (must match config.toml)
-- `-c 2048` - Context size (higher = more memory of conversation)
+- `-c 8192` - Context size. The game's instructions alone take well over 1,000 tokens, so don't go below 4096
 - `--threads 4` - CPU threads (adjust based on your system)
 - `--n-gpu-layers 32` - (Optional) Offload layers to GPU if you have one
 
@@ -105,7 +102,7 @@ The first build will take a few minutes to compile dependencies.
 
 ### Character Creation
 1. Enter your character name
-2. Distribute 28 SPECIAL points across 7 attributes (min 1, max 10 each)
+2. Distribute 40 SPECIAL points across 7 attributes (min 1, max 10 each). Each starts at 1, which leaves 33 to hand out, and all of them must be used
 3. Skills are automatically calculated based on your SPECIAL stats
 
 ### In-Game Commands
@@ -190,7 +187,7 @@ kill <process_id>
 
 2. **Reduce context size**:
    ```bash
-   llama-server -m model.gguf -c 1024  # Instead of 2048
+   llama-server -m model.gguf -c 4096  # Instead of 8192
    ```
 
 3. **Enable GPU offloading** (if you have a GPU):
@@ -205,7 +202,7 @@ kill <process_id>
 4. **Adjust config.toml**:
    ```toml
    [llama]
-   max_tokens = 256  # Reduce from 512
+   max_tokens = 512  # Reduce from 2048
    temperature = 0.7  # Lower = faster, less creative
    ```
 
@@ -232,7 +229,7 @@ kill <process_id>
    cargo build --release
    ```
 
-3. Check Rust version (minimum: 1.70):
+3. Check Rust version (`rust-toolchain.toml` asks for the current stable):
    ```bash
    rustc --version
    ```
@@ -274,7 +271,7 @@ kill <process_id>
 5. Test with default config:
    ```bash
    mv config.toml config.toml.backup
-   cargo run --release  # Will create default config
+   cargo run --release  # Uses the built-in defaults
    ```
 
 ---
@@ -352,7 +349,7 @@ kill <process_id>
 #### "Error: Invalid save name"
 - Save name contains invalid characters
 - Use only: letters, numbers, hyphens, underscores
-- Max length: 255 characters
+- Max length: 50 characters
 
 #### "Error: Model not loaded"
 - llama.cpp couldn't load the model file
@@ -367,7 +364,7 @@ kill <process_id>
 #### "Error: Thread panicked"
 - Usually a bug - please report!
 - Run with `RUST_BACKTRACE=full` and share output
-- Check GitHub issues: https://github.com/yourusername/FalloutDnD/issues
+- Check GitHub issues: https://github.com/ctclostio/MojaveAdventure/issues
 
 ---
 
@@ -378,7 +375,7 @@ The game uses several performance optimizations:
 - **mimalloc allocator**: 5-6x faster memory allocations
 - **SmallVec**: Zero heap allocations for typical combat (≤8 enemies)
 - **SmartString**: Stack allocation for short strings
-- **Moka cache**: 10-50x speedup for repeated AI queries
+- **Moka cache**: reuses token counts and worldbook text between prompts
 
 See [PERFORMANCE.md](PERFORMANCE.md) for detailed optimization information.
 
@@ -424,11 +421,15 @@ llama-server -m model.gguf --n-gpu-layers 1
 ```bash
 # Balanced settings
 llama-server -m model.gguf \
-  -c 1024 \              # Context size (lower = faster)
-  --threads 4 \          # CPU threads (match your CPU)
-  --n-gpu-layers 32 \    # GPU offloading (if available)
-  --mlock                # Lock model in RAM (prevents swapping)
+  -c 4096 \
+  --threads 4 \
+  --n-gpu-layers 32 \
+  --mlock
 ```
+- `-c`: context size (lower = faster)
+- `--threads`: CPU threads (match your CPU)
+- `--n-gpu-layers`: GPU offloading (if available)
+- `--mlock`: lock the model in RAM (prevents swapping)
 
 #### 5. Optimize config.toml
 ```toml
@@ -504,21 +505,22 @@ FalloutDnD/
 │   │   ├── mod.rs           # GameState and module exports
 │   │   ├── character.rs     # SPECIAL, skills, character stats
 │   │   ├── combat.rs        # Combat system and dice rolling
-│   │   ├── items.rs         # Items, weapons, armor
+│   │   ├── items/           # Items, weapons, armor, consumables
 │   │   ├── worldbook.rs     # Persistent world knowledge
 │   │   ├── rolls.rs         # Skill checks and dice rolling
 │   │   ├── story_manager.rs # Legacy story context (FIFO)
 │   │   ├── conversation.rs  # Conversation manager (NEW)
 │   │   ├── persistence.rs   # Save/load system
-│   │   ├── handlers.rs      # Command handlers
-│   │   ├── char_handlers.rs # Character command handlers
-│   │   ├── combat_handlers.rs  # Combat command handlers
+│   │   ├── handlers.rs      # Re-exports for main.rs
+│   │   ├── char_handlers.rs # Character creation
 │   │   ├── stat_allocator.rs   # SPECIAL point allocation UI
-│   │   └── tui_game_loop.rs    # TUI-specific game loop
+│   │   └── tui_game_loop.rs    # Game loop, commands and combat turns
 │   ├── ai/                  # AI integration
 │   │   ├── mod.rs           # AIDungeonMaster client
-│   │   ├── extractor.rs     # Command extraction from AI
-│   │   └── cache.rs         # Moka response cache
+│   │   ├── extractor.rs     # Extracts locations, NPCs and events
+│   │   ├── cache.rs         # Token count and worldbook caches
+│   │   └── server_manager.rs # Starts and stops llama-server
+│   ├── ui/                  # Menus and prompts outside the TUI
 │   └── tui/                 # Terminal UI (Ratatui)
 │       ├── mod.rs           # Terminal init/restore
 │       ├── app.rs           # App state machine
@@ -571,14 +573,11 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed module relationships.
 ## Customization
 
 ### Modify AI Personality
-Edit the `system_prompt` in `config.toml` to change DM behavior:
-```toml
-system_prompt = """You are a gritty, hardcore DM.
-Make the wasteland dangerous and unforgiving..."""
-```
+Edit `templates/system_prompt.tera` to change DM behavior. The `system_prompt` in
+`config.toml` is only a fallback for when that template cannot be rendered.
 
 ### Add Custom Items
-Edit `src/game/items.rs` and add to `get_starting_items()` function.
+Edit `src/game/items/database.rs` and add to the `get_starting_items()` function.
 
 ### Adjust Difficulty
 In `config.toml`:
@@ -586,17 +585,14 @@ In `config.toml`:
 [game]
 starting_level = 5        # Start at higher level
 starting_caps = 5000      # More money
-permadeath = true         # Hardcore mode
+permadeath = true         # Not implemented yet, has no effect
 ```
 
 ## Advanced: Using Different LLM Backends
 
-This game works with any llama.cpp compatible server. You can also use:
-- **Ollama**: Change server_url to `http://localhost:11434/api/generate`
-- **LM Studio**: Use their local server URL
-- **Text generation web UI**: Compatible endpoint
-
-Just update `config.toml` with the appropriate URL.
+The game uses llama.cpp's own `/completion` and `/health` endpoints. Point `server_url`
+and `extraction_url` in `config.toml` at any server that offers them, without a path.
+Ollama and LM Studio have different APIs and do not work without changes to `src/ai/`.
 
 ## Contributing
 
@@ -672,7 +668,7 @@ MIT License - Feel free to use and modify!
 - **mimalloc** - High-performance allocator (5-6x faster)
 - **SmallVec** - Stack-based vectors
 - **SmartString** - Stack-based short strings
-- **Moka** - Async cache (10-50x speedup)
+- **Moka** - Async cache for token counts and worldbook text
 
 ### Testing
 - **insta** - Snapshot testing

@@ -95,11 +95,8 @@ cargo bench --bench combat_benchmarks
 cargo bench --bench worldbook_benchmarks
 cargo bench --bench ai_benchmarks
 
-# Save baseline for comparison
-cargo bench -- --save-baseline my_baseline
-
-# Compare against baseline
-cargo bench -- --baseline my_baseline
+# Keep the results to compare with a later run (divan has no baselines)
+cargo bench > before.txt
 ```
 
 ## Test Infrastructure (Phase 4)
@@ -225,13 +222,8 @@ cargo tarpaulin --out Html --output-dir coverage
 - **Overall project**: 60% line coverage
 
 ### CI/CD Integration
-A GitHub Actions workflow file (`coverage.yml`) is available locally in `.github/workflows/`
-but cannot be pushed via the GitHub App due to workflow permissions. To enable automated
-coverage reporting:
-1. Manually add the workflow file through GitHub's web interface, or
-2. Push it using a git client with full repository access
-
-The workflow will run tests with coverage on each push and upload reports to codecov.io.
+The `coverage` job in `.github/workflows/rust.yml` runs the tests with `cargo llvm-cov` and
+attaches the HTML report to the run as the `coverage-report` artifact.
 
 ## Test Organization
 
@@ -331,9 +323,9 @@ proptest! {
 ## Continuous Integration
 
 Tests run automatically on:
-- Every push to main/master branches
+- Every push to main
 - All pull requests
-- See `.github/workflows/rust.yml` and `.github/workflows/coverage.yml`
+- See `.github/workflows/rust.yml` and `.github/workflows/ci.yml`
 
 ## Test Organization by Phase
 
