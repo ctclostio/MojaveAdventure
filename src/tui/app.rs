@@ -443,7 +443,8 @@ impl App {
             "here's what happens:",
         ];
 
-        let lower_buffer = self.thinking_line_buffer.to_lowercase();
+        // ASCII lowercase keeps byte offsets valid in the original text
+        let lower_buffer = self.thinking_line_buffer.to_ascii_lowercase();
         for delimiter in &narrative_delimiters {
             if let Some(pos) = lower_buffer.find(delimiter) {
                 // Found narrative delimiter - skip everything before it
@@ -1189,7 +1190,8 @@ impl App {
         // Keep checking for delimiters until none are found
         // Must recompute lowercase each iteration since result changes
         loop {
-            let lower_result = result.to_lowercase();
+            // ASCII lowercase keeps byte offsets valid in the original text
+            let lower_result = result.to_ascii_lowercase();
             let mut found_delimiter = false;
 
             for delimiter in &narrative_delimiters {
@@ -1220,7 +1222,7 @@ impl App {
             // e.g., "Then we might mention doors, etc The actual content..."
             // This must come BEFORE sentence boundary check because "etc" often
             // appears in the middle of what looks like one long sentence
-            if let Some(etc_pos) = trimmed.to_lowercase().find("etc ") {
+            if let Some(etc_pos) = trimmed.to_ascii_lowercase().find("etc ") {
                 let before_etc = &trimmed[..etc_pos + 4]; // Include "etc "
                 if Self::is_meta_commentary(before_etc) {
                     // Skip past "etc " and continue
@@ -2214,5 +2216,21 @@ mod tests {
             stream_tokens(&mut app, &tokens).as_deref(),
             Some("You see two doors:\n- A red one\n- A blue one\nWhich one?")
         );
+    }
+
+    #[test]
+    fn test_meta_offsets_with_length_changing_lowercase() {
+        // 'İ' and 'Ⱥ' are one byte longer in lowercase, which used to shift the cut
+        let mut app = create_test_app();
+        assert_eq!(
+            stream_tokens(&mut app, &["İ, let's write:Élan nods."]).as_deref(),
+            Some("Élan nods.")
+        );
+        assert_eq!(
+            App::strip_meta_commentary_sentences("İ, let's write:Élan nods."),
+            "Élan nods."
+        );
+        let content = "Ⱥ door etc é fell.";
+        assert_eq!(App::strip_meta_commentary_sentences(content), content);
     }
 }
