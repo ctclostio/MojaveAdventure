@@ -40,9 +40,7 @@ allow = [
 # Licenses we're confident are compatible with our project
 confidence-threshold = 0.8
 
-# Deny any license not explicitly allowed
-unlicensed = "deny"
-copyleft = "deny"
+# Any license not listed above is denied, and so is a crate without one
 
 # Some crates don't advertise their licenses correctly
 [[licenses.clarify]]
