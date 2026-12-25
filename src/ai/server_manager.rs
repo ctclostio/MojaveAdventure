@@ -34,7 +34,7 @@ pub struct ServerConfig {
     pub flash_attention: bool,
     /// Enable continuous batching for better throughput
     pub continuous_batching: bool,
-    /// Keep KV cache in VRAM (faster but uses more VRAM)
+    /// Keep the KV cache in system RAM instead of VRAM (slower, but uses less VRAM)
     pub no_kv_offload: bool,
     /// Memory-map the model file for faster loading
     pub mmap: bool,
@@ -212,10 +212,9 @@ impl ServerManager {
             cmd.arg("--no-cont-batching");
         }
 
-        // Keep KV cache in VRAM (faster inference, uses more VRAM)
+        // Keep KV cache out of VRAM (slower inference, uses less VRAM)
         if config.no_kv_offload {
             cmd.arg("--no-kv-offload");
-            speedhacks.push("no-kv-offload");
         }
 
         // Memory-map is enabled by default in modern llama.cpp
