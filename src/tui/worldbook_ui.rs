@@ -716,11 +716,25 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// Truncate string to fit within a given length
+/// Truncate string to fit within a given number of characters
 fn truncate_string(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
+    if s.chars().count() <= max_len {
         s.to_string()
     } else {
-        format!("{}...", &s[..max_len.saturating_sub(3)])
+        let kept: String = s.chars().take(max_len.saturating_sub(3)).collect();
+        format!("{}...", kept)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_truncate_string_multibyte() {
+        assert_eq!(truncate_string("Vault 13", 25), "Vault 13");
+        // Byte 7 falls inside the curly apostrophe
+        assert_eq!(truncate_string("Trader’s caravan", 10), "Trader’...");
+        assert_eq!(truncate_string("éééé", 4), "éééé");
     }
 }
