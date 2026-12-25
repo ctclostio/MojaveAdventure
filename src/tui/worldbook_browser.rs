@@ -143,6 +143,7 @@ impl WorldbookBrowser {
 
     /// Move selection up
     pub fn select_prev(&mut self, max_items: usize) {
+        self.reset_detail_scroll();
         if self.selected_index > 0 {
             self.selected_index -= 1;
         } else if max_items > 0 {
@@ -152,6 +153,7 @@ impl WorldbookBrowser {
 
     /// Move selection down
     pub fn select_next(&mut self, max_items: usize) {
+        self.reset_detail_scroll();
         if max_items == 0 {
             return;
         }
@@ -236,7 +238,6 @@ impl WorldbookBrowser {
     }
 
     /// Reset detail scroll
-    #[allow(dead_code)]
     pub fn reset_detail_scroll(&mut self) {
         self.detail_scroll = 0;
     }
@@ -321,6 +322,18 @@ mod tests {
             notes: vec![],
             state: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn test_selecting_another_entry_resets_detail_scroll() {
+        let mut browser = WorldbookBrowser::new();
+        browser.scroll_detail_down(100);
+        browser.select_next(5);
+        assert_eq!(browser.detail_scroll, 0);
+
+        browser.scroll_detail_down(100);
+        browser.select_prev(5);
+        assert_eq!(browser.detail_scroll, 0);
     }
 
     #[test]

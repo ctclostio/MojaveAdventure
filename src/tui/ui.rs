@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Gauge, List, ListItem, ListState, Paragraph},
+    widgets::{Block, BorderType, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
 
@@ -976,7 +976,7 @@ fn render_equipment_menu(f: &mut Frame, app: &App, area: Rect) {
             Span::styled(" - Navigate", Style::default().fg(Color::White)),
         ]));
 
-        let paragraph = Paragraph::new(lines);
+        let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
         f.render_widget(paragraph, details_inner);
     }
 }
@@ -1678,5 +1678,37 @@ mod tests {
                 });
         }
         assert!(draw(&app, 120, 30).contains("► "));
+    }
+
+    #[test]
+    fn test_worldbook_details_wrap_and_scroll() {
+        let mut app = test_app();
+        app.view_mode = ViewMode::Worldbook;
+        app.game_state.worldbook = crate::game::worldbook::Worldbook::new();
+        app.game_state
+            .worldbook
+            .add_location(crate::game::worldbook::Location {
+                id: "vault".into(),
+                name: "Vault".into(),
+                name_lowercase: "vault".into(),
+                description: "A vault".into(),
+                location_type: "vault".into(),
+                npcs_present: vec![],
+                atmosphere: Some(format!("{}claustrophobic", "very ".repeat(12)).into()),
+                first_visited: None,
+                last_visited: None,
+                visit_count: 0,
+                notes: (0..40).map(|i| format!("note_{}", i).into()).collect(),
+                state: Default::default(),
+            });
+
+        let screen = draw(&app, 100, 30);
+        assert!(screen.contains("claustrophobic"));
+        assert!(!screen.contains("note_39"));
+
+        for _ in 0..100 {
+            app.worldbook_browser.scroll_detail_down(100);
+        }
+        assert!(draw(&app, 100, 30).contains("note_39"));
     }
 }

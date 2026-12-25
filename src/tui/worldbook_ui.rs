@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
 
@@ -311,8 +311,7 @@ fn render_location_detail(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
-    let paragraph = Paragraph::new(lines);
-    f.render_widget(paragraph, inner_area);
+    render_detail_lines(f, lines, browser.detail_scroll, inner_area);
 }
 
 /// Render NPCs list
@@ -495,8 +494,7 @@ fn render_npc_detail(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
-    let paragraph = Paragraph::new(lines);
-    f.render_widget(paragraph, inner_area);
+    render_detail_lines(f, lines, browser.detail_scroll, inner_area);
 }
 
 /// Render events list
@@ -651,8 +649,26 @@ fn render_event_detail(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
-    let paragraph = Paragraph::new(lines);
-    f.render_widget(paragraph, inner_area);
+    render_detail_lines(f, lines, browser.detail_scroll, inner_area);
+}
+
+/// Draw the lines of a detail panel, wrapped to its width and scrolled
+fn render_detail_lines(f: &mut Frame, lines: Vec<Line>, scroll: usize, area: Rect) {
+    // One column less than the panel, so that this never counts too few rows
+    let width = area.width.saturating_sub(1) as usize;
+    let rows: usize = lines
+        .iter()
+        .map(|line| {
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            wrap_text(&text, width).len()
+        })
+        .sum();
+    let max_scroll = rows.saturating_sub(area.height as usize);
+
+    let paragraph = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .scroll((scroll.min(max_scroll) as u16, 0));
+    f.render_widget(paragraph, area);
 }
 
 /// Render search view
