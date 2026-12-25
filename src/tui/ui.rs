@@ -430,8 +430,9 @@ fn render_message_log(f: &mut Frame, app: &App, area: Rect) {
     // Calculate available height for messages
     let available_height = inner_area.height as usize;
 
-    // Get visible messages
-    let messages = app.get_visible_messages(available_height);
+    // Lay out the whole log: a message takes several lines, so which ones are
+    // visible is only known once they have been wrapped
+    let messages = app.get_visible_messages(app.message_log.len());
 
     // Create lines with proper formatting - pre-allocate for better performance
     let mut lines: Vec<Line> = Vec::with_capacity(available_height);
@@ -509,12 +510,26 @@ fn render_message_log(f: &mut Frame, app: &App, area: Rect) {
         ]));
     }
 
-    let paragraph = Paragraph::new(lines);
+    // Keep the newest lines in view, or move up from there if scrolled
+    let lines_below = log_lines_below(
+        lines.len(),
+        available_height,
+        app.message_log.len(),
+        app.scroll_offset,
+    );
+    let start = lines.len().saturating_sub(available_height + lines_below);
+    let visible_lines: Vec<Line> = lines
+        .into_iter()
+        .skip(start)
+        .take(available_height)
+        .collect();
+
+    let paragraph = Paragraph::new(visible_lines);
     f.render_widget(paragraph, inner_area);
 
     // Show scroll indicator if scrolled
-    if app.scroll_offset > 0 {
-        let scroll_text = format!("↑ Scrolled up {} messages", app.scroll_offset);
+    if lines_below > 0 {
+        let scroll_text = format!("↑ Scrolled up {} lines", lines_below);
         let scroll_width = (scroll_text.chars().count() as u16 + 2).min(inner_area.width);
         let scroll_area = Rect {
             x: inner_area.x + inner_area.width - scroll_width,
@@ -526,6 +541,22 @@ fn render_message_log(f: &mut Frame, app: &App, area: Rect) {
             .style(Style::default().fg(Color::Yellow).bg(Color::DarkGray));
         f.render_widget(scroll_widget, scroll_area);
     }
+}
+
+/// How many log lines to leave hidden below the view.
+///
+/// `scroll_offset` counts steps from 0 to `message_count - 1`. Each step moves by
+/// the same number of lines, so that the last step reaches the top of the log and
+/// a message taller than the view can still be read from its first line.
+fn log_lines_below(
+    total_lines: usize,
+    height: usize,
+    message_count: usize,
+    scroll_offset: usize,
+) -> usize {
+    let max_scroll = total_lines.saturating_sub(height);
+    let steps = message_count.saturating_sub(1).max(1);
+    (scroll_offset * max_scroll.div_ceil(steps)).min(max_scroll)
 }
 
 /// Render inventory view
@@ -1573,5 +1604,44 @@ mod tests {
         // Byte 7 falls inside the curly apostrophe
         assert_eq!(truncate_string("Trader’s caravan", 10), "Trader’...");
         assert_eq!(truncate_string("éééé", 4), "éééé");
+    }
+
+    #[test]
+    fn test_message_log_shows_newest_message() {
+        let mut app = test_app();
+        for i in 0..20 {
+            app.add_message(format!("message number {}", i), MessageType::System);
+        }
+
+        let screen = draw(&app, 100, 30);
+        assert!(screen.contains("message number 19"));
+        assert!(!screen.contains("message number 0 "));
+
+        // The reply being streamed is the newest thing in the log
+        app.is_streaming = true;
+        app.filtered_streaming_message = Some("The door opens".to_string());
+        assert!(draw(&app, 100, 30).contains("The door opens"));
+
+        // Scrolling all the way up reaches the oldest message
+        app.filtered_streaming_message = None;
+        app.is_streaming = false;
+        for _ in 0..100 {
+            app.scroll_up();
+        }
+        assert!(draw(&app, 100, 30).contains("Scrolled up"));
+        assert!(draw(&app, 100, 30).contains("DUNGEON MASTER"));
+    }
+
+    #[test]
+    fn test_log_lines_below() {
+        // Everything fits: nothing to scroll
+        assert_eq!(log_lines_below(10, 20, 5, 3), 0);
+        // Not scrolled: anchored to the newest line
+        assert_eq!(log_lines_below(50, 20, 4, 0), 0);
+        // 30 hidden lines over 3 steps, ending exactly at the top
+        assert_eq!(log_lines_below(50, 20, 4, 1), 10);
+        assert_eq!(log_lines_below(50, 20, 4, 3), 30);
+        assert_eq!(log_lines_below(51, 20, 4, 3), 31);
+        assert_eq!(log_lines_below(50, 20, 0, 0), 0);
     }
 }
