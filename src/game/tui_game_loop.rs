@@ -575,9 +575,10 @@ async fn handle_player_input(
             return Ok(());
         }
         _ => {
-            // Handle /save command with optional save name
-            if input.starts_with("save") {
-                let save_name = input.strip_prefix("save").unwrap_or("").trim();
+            // Handle save command with optional save name
+            let (command, save_name) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+            let save_name = save_name.trim();
+            if command.eq_ignore_ascii_case("save") {
                 app.perform_save(if save_name.is_empty() {
                     None
                 } else {
@@ -1088,7 +1089,9 @@ mod loop_tests {
     }
 
     fn test_ai() -> AIDungeonMaster {
-        AIDungeonMaster::new(Config::default().llama)
+        let mut config = Config::default().llama;
+        config.server_url = "http://127.0.0.1:1".to_string(); // nothing listens here
+        AIDungeonMaster::new(config)
     }
 
     async fn press(app: &mut App, code: KeyCode) {
@@ -1189,5 +1192,27 @@ mod loop_tests {
 
         assert!(log_contains(&app, "Invalid target"));
         assert_eq!(app.game_state.combat.round, 1); // no turn was taken
+    }
+
+    async fn enter(input: &str) -> App {
+        let mut app = test_app();
+        handle_player_input(&mut app, input, &test_ai())
+            .await
+            .unwrap();
+        app
+    }
+
+    #[tokio::test]
+    async fn test_save_command_is_recognized_by_its_whole_word() {
+        // The invalid name keeps this from writing a file
+        for input in ["save bad!name", "Save bad!name", "SAVE bad!name"] {
+            assert!(
+                log_contains(&enter(input).await, "Save failed"),
+                "{}",
+                input
+            );
+        }
+        // An action for the DM, not a save called "d"
+        assert!(!log_contains(&enter("saved! phew").await, "Save failed"));
     }
 }
