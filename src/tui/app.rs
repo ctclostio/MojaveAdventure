@@ -74,6 +74,9 @@ pub struct App {
     /// Channel receiver for streaming tokens
     pub stream_receiver: Option<tokio::sync::mpsc::Receiver<Result<String, String>>>,
 
+    /// Player input the AI has not started to answer yet, so not in the history
+    pub pending_player_turn: Option<String>,
+
     /// Flicker state for retro CRT effect (toggles randomly)
     pub should_flicker: bool,
 
@@ -154,6 +157,7 @@ impl App {
             in_thinking_mode: false,
             is_streaming: false,
             stream_receiver: None,
+            pending_player_turn: None,
             should_flicker: false,
             death_info: None,
             last_autosave_time: SystemTime::now()
@@ -1344,6 +1348,7 @@ impl App {
         self.thinking_line_buffer.clear();
         self.in_thinking_mode = false;
         self.stream_receiver = None;
+        self.pending_player_turn = None;
     }
 
     /// Update flicker state for retro CRT effect

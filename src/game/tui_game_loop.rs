@@ -151,11 +151,20 @@ fn poll_ai_stream(app: &mut App) -> Option<String> {
     while let Some(result) = app.try_recv_token() {
         match result {
             Ok(token) => {
+                // Add player input to both conversation systems
+                if let Some(input) = app.pending_player_turn.take() {
+                    app.game_state.story.add(format!("Player: {}", input)); // Legacy support
+                    app.game_state.conversation.add_player_turn(input);
+                }
                 app.append_streaming_token(token);
             }
             Err(e) => {
                 app.cancel_streaming();
-                app.add_error_message(format!("Stream error: {}", e));
+                app.add_error_message(format!("AI Error: {}", e));
+                app.add_system_message(
+                    "The AI is unavailable. Try a different action or check your connection."
+                        .to_string(),
+                );
                 app.waiting_for_ai = false;
                 return None;
             }
@@ -597,31 +606,40 @@ async fn handle_player_input(
     }
 
     // Otherwise, send to AI DM with streaming
-    app.waiting_for_ai = true;
-
-    // Get AI response stream
-    match ai_dm.generate_response_stream(&app.game_state, input).await {
-        Ok(rx) => {
-            // Start streaming - tokens will be processed in the tick event
-            app.start_streaming(rx);
-            // Add player input to both conversation systems
-            app.game_state
-                .conversation
-                .add_player_turn(input.to_string());
-            app.game_state.story.add(format!("Player: {}", input)); // Legacy support
-                                                                    // Note: waiting_for_ai will be set to false when streaming completes
-        }
-        Err(e) => {
-            app.waiting_for_ai = false;
-            app.add_error_message(format!("AI Error: {}", e));
-            app.add_system_message(
-                "The AI is unavailable. Try a different action or check your connection."
-                    .to_string(),
-            );
-        }
-    }
+    request_ai_reply(app, ai_dm, input.to_string());
+    // Goes into the history when the first token arrives. The prompt being built
+    // already ends with it, and it is dropped if the AI can't be reached.
+    app.pending_player_turn = Some(input.to_string());
 
     Ok(())
+}
+
+/// Ask the AI for a reply in the background; poll_ai_stream picks it up.
+///
+/// The server may not respond at all until it has read the whole prompt, so
+/// waiting for it here would freeze the screen and the keyboard.
+fn request_ai_reply(app: &mut App, ai_dm: &AIDungeonMaster, prompt: String) {
+    let (tx, rx) = tokio::sync::mpsc::channel(100);
+    let ai_dm = ai_dm.clone();
+    let game_state = app.game_state.clone();
+
+    tokio::spawn(async move {
+        match ai_dm.generate_response_stream(&game_state, &prompt).await {
+            Ok(mut tokens) => {
+                while let Some(token) = tokens.recv().await {
+                    if tx.send(token).await.is_err() {
+                        break; // Nobody is waiting for this reply any more
+                    }
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Err(e.to_string())).await;
+            }
+        }
+    });
+
+    app.waiting_for_ai = true;
+    app.start_streaming(rx);
 }
 
 fn handle_combat_command(app: &mut App, input: &str) -> Option<anyhow::Result<()>> {
@@ -979,9 +997,6 @@ async fn handle_skill_check_if_needed(
             if result.success { "Success" } else { "Failure" }
         ));
 
-        // Request AI to narrate the outcome
-        app.waiting_for_ai = true;
-
         let outcome_prompt = format!(
             "GAME SYSTEM UPDATE:\n\
             You requested a {} check (DC {}).\n\
@@ -1007,22 +1022,8 @@ async fn handle_skill_check_if_needed(
             }
         );
 
-        // Get AI response stream for the outcome
-        match ai_dm
-            .generate_response_stream(&app.game_state, &outcome_prompt)
-            .await
-        {
-            Ok(rx) => {
-                app.start_streaming(rx);
-            }
-            Err(e) => {
-                app.waiting_for_ai = false;
-                app.add_error_message(format!("AI Error when narrating outcome: {}", e));
-                app.add_system_message(
-                    "The roll succeeded but the DM couldn't narrate the outcome.".to_string(),
-                );
-            }
-        }
+        // Request AI to narrate the outcome
+        request_ai_reply(app, ai_dm, outcome_prompt);
     }
 
     Ok(())
@@ -1214,5 +1215,41 @@ mod loop_tests {
         }
         // An action for the DM, not a save called "d"
         assert!(!log_contains(&enter("saved! phew").await, "Save failed"));
+    }
+
+    #[tokio::test]
+    async fn test_ai_request_does_not_block_the_loop() {
+        // Returns while the request is still under way
+        let mut app = enter("look around").await;
+        assert!(app.waiting_for_ai);
+        assert!(app.is_streaming);
+
+        // The failure arrives through the stream and unlocks the input
+        for _ in 0..500 {
+            if !app.waiting_for_ai {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            assert_eq!(poll_ai_stream(&mut app), None);
+        }
+        assert!(!app.waiting_for_ai);
+        assert!(log_contains(&app, "AI Error"));
+        assert!(app.game_state.conversation.is_empty());
+    }
+
+    #[test]
+    fn test_answered_input_goes_into_the_history_before_the_reply() {
+        let mut app = test_app();
+        app.pending_player_turn = Some("look around".to_string());
+        receive_reply(&mut app, &["Rust and dust."]);
+
+        let turns: Vec<String> = app
+            .game_state
+            .conversation
+            .get_recent_turns(10)
+            .iter()
+            .map(|turn| turn.format())
+            .collect();
+        assert_eq!(turns, ["Player: look around", "DM: Rust and dust."]);
     }
 }
