@@ -1427,11 +1427,12 @@ impl App {
         let interval_seconds = (autosave_interval_minutes as u64) * 60;
 
         if elapsed_seconds >= interval_seconds {
+            // Also after a failure, so that it is retried next interval and not every tick
+            self.last_autosave_time = current_time;
             if let Err(e) = crate::game::persistence::save_to_file(&self.game_state, "autosave") {
                 self.add_system_message(format!("[Autosave failed: {}]", e));
                 return false;
             }
-            self.last_autosave_time = current_time;
             self.add_system_message("[Game autosaved]".to_string());
             return true;
         }
