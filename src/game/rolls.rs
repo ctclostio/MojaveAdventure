@@ -19,7 +19,7 @@ impl RollResult {
     pub fn format(&self) -> String {
         let outcome = if self.critical {
             "CRITICAL SUCCESS!"
-        } else if self.fumble {
+        } else if self.fumble && !self.success {
             "CRITICAL FAILURE!"
         } else if self.success {
             "Success"
@@ -37,7 +37,7 @@ impl RollResult {
     pub fn emoji(&self) -> &str {
         if self.critical {
             "⭐"
-        } else if self.fumble {
+        } else if self.fumble && !self.success {
             "💀"
         } else if self.success {
             "✓"
@@ -838,6 +838,25 @@ mod tests {
         assert!(formatted.contains("1"));
         assert!(formatted.contains("10"));
         assert!(formatted.contains("11"));
+    }
+
+    #[test]
+    fn test_roll_result_fumble_that_succeeds() {
+        // A natural 1 still succeeds when the modifier alone reaches the DC,
+        // so it must not be announced as a failure
+        let result = RollResult {
+            skill_name: "Small Guns".to_string(),
+            roll: 1,
+            modifier: 25,
+            total: 26,
+            dc: 15,
+            success: true,
+            critical: false,
+            fumble: true,
+        };
+
+        assert!(result.format().ends_with("- Success"));
+        assert_eq!(result.emoji(), "✓");
     }
 
     #[test]

@@ -960,7 +960,7 @@ async fn handle_skill_check_if_needed(
             result.dc,
             if result.critical {
                 "CRITICAL SUCCESS"
-            } else if result.fumble {
+            } else if result.fumble && !result.success {
                 "CRITICAL FAILURE"
             } else {
                 "result"
