@@ -383,7 +383,8 @@ impl App {
     /// Returns Some(response) if streaming finished, None if still streaming
     pub fn check_stream_finished(&mut self) -> Option<String> {
         if let Some(ref mut rx) = self.stream_receiver {
-            if rx.is_closed() {
+            // Closed only means that the sender is gone: tokens may still be queued
+            if rx.is_closed() && rx.is_empty() {
                 return self.finish_streaming();
             }
         }
@@ -1720,6 +1721,28 @@ mod tests {
         app.set_view_mode(ViewMode::Normal);
         app.update_view_mode_for_combat();
         assert_eq!(app.view_mode, ViewMode::Combat);
+    }
+
+    #[test]
+    fn test_stream_not_finished_while_tokens_are_queued() {
+        let mut app = create_test_app();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        app.start_streaming(rx);
+        app.append_streaming_token("The door ".to_string());
+
+        // The last token arrives and the sender is dropped after the loop drained the channel
+        tx.try_send(Ok("creaks open.".to_string())).unwrap();
+        drop(tx);
+        assert_eq!(app.check_stream_finished(), None);
+        assert!(app.is_streaming);
+
+        while let Some(Ok(token)) = app.try_recv_token() {
+            app.append_streaming_token(token);
+        }
+        assert_eq!(
+            app.check_stream_finished().as_deref(),
+            Some("The door creaks open.")
+        );
     }
 
     #[test]
