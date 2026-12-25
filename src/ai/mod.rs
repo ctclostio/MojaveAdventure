@@ -89,10 +89,22 @@ struct LlamaStreamChunk {
 }
 
 /// Error response from llama.cpp (used when stream chunk parsing fails)
+///
+/// The server sends `{"error": {"code": .., "message": "..", "type": ".."}}`;
+/// older builds sent a plain string.
 #[derive(Debug, Deserialize)]
 struct LlamaErrorResponse {
     #[serde(default)]
-    error: Option<String>,
+    error: Option<serde_json::Value>,
+}
+
+impl LlamaErrorResponse {
+    /// Human-readable error text, if this is an error response at all
+    fn into_message(self) -> Option<String> {
+        let error = self.error?;
+        let text = error.as_str().or_else(|| error.get("message")?.as_str());
+        Some(text.map_or_else(|| error.to_string(), str::to_string))
+    }
 }
 
 /// Splits a server-sent event byte stream into the payloads of its `data:` lines
@@ -230,7 +242,7 @@ impl AIDungeonMaster {
                                     if let Some(error) =
                                         serde_json::from_str::<LlamaErrorResponse>(&data)
                                             .ok()
-                                            .and_then(|response| response.error)
+                                            .and_then(LlamaErrorResponse::into_message)
                                     {
                                         let _ = tx.send(Err(error)).await;
                                         return;
@@ -509,5 +521,26 @@ mod tests {
             payloads.extend(decoder.push(&stream.as_bytes()[cut..]));
             assert_eq!(payloads, expected, "cut at byte {}", cut);
         }
+    }
+
+    #[test]
+    fn test_error_response_object_and_string() {
+        let message = |json: &str| {
+            serde_json::from_str::<LlamaErrorResponse>(json)
+                .unwrap()
+                .into_message()
+        };
+
+        assert_eq!(
+            message(
+                r#"{"error":{"code":500,"message":"Context size has been exceeded.","type":"server_error"}}"#
+            ),
+            Some("Context size has been exceeded.".to_string())
+        );
+        assert_eq!(
+            message(r#"{"error":"out of memory"}"#),
+            Some("out of memory".to_string())
+        );
+        assert_eq!(message(r#"{"other":1}"#), None);
     }
 }
