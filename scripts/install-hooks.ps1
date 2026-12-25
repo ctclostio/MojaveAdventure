@@ -1,7 +1,11 @@
 # Install git hooks for this repository (Windows PowerShell version)
 # Run this script after cloning: .\scripts\install-hooks.ps1
 
-$hooksDir = ".git\hooks"
+$ErrorActionPreference = "Stop"
+
+# Relative to this script, so it works from any folder
+$hooksDir = Join-Path (Split-Path $PSScriptRoot) ".git\hooks"
+New-Item -ItemType Directory -Force -Path $hooksDir | Out-Null
 $preCommitPath = Join-Path $hooksDir "pre-commit"
 
 Write-Host "Installing git hooks..." -ForegroundColor Cyan
