@@ -459,7 +459,8 @@ fn render_message_log(f: &mut Frame, app: &App, area: Rect) {
             };
 
             // Wrap text to fit width
-            let wrapped_lines = wrap_text(&msg.content, inner_area.width as usize - 2);
+            let wrapped_lines =
+                wrap_text(&msg.content, inner_area.width.saturating_sub(2) as usize);
             for line_text in wrapped_lines {
                 lines.push(Line::from(Span::styled(line_text, style)));
             }
@@ -514,11 +515,12 @@ fn render_message_log(f: &mut Frame, app: &App, area: Rect) {
     // Show scroll indicator if scrolled
     if app.scroll_offset > 0 {
         let scroll_text = format!("↑ Scrolled up {} messages", app.scroll_offset);
+        let scroll_width = (scroll_text.chars().count() as u16 + 2).min(inner_area.width);
         let scroll_area = Rect {
-            x: inner_area.x + inner_area.width - scroll_text.len() as u16 - 2,
+            x: inner_area.x + inner_area.width - scroll_width,
             y: inner_area.y,
-            width: scroll_text.len() as u16 + 2,
-            height: 1,
+            width: scroll_width,
+            height: inner_area.height.min(1),
         };
         let scroll_widget = Paragraph::new(scroll_text)
             .style(Style::default().fg(Color::Yellow).bg(Color::DarkGray));
@@ -1512,6 +1514,49 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::character::Special;
+    use crate::game::GameState;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn test_app() -> App {
+        App::new(GameState::new(Character::new(
+            "Test".to_string(),
+            Special::new(),
+        )))
+    }
+
+    /// Render a whole frame and return it as text, one line per row
+    fn draw(app: &App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_render_tiny_terminals() {
+        let mut app = test_app();
+        app.add_message("A few words to wrap".to_string(), MessageType::System);
+        app.add_message("And a few more".to_string(), MessageType::System);
+
+        for mode in [ViewMode::Normal, ViewMode::Worldbook] {
+            app.view_mode = mode;
+            for offset in [0, 1] {
+                app.scroll_offset = offset;
+                for width in 1..45 {
+                    for height in 1..12 {
+                        draw(&app, width, height);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn test_bar_ratio_stays_in_range() {

@@ -236,7 +236,10 @@ fn render_location_detail(f: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::from(""));
 
     // Description
-    let wrapped_desc = wrap_text(&location.description, inner_area.width as usize - 2);
+    let wrapped_desc = wrap_text(
+        &location.description,
+        inner_area.width.saturating_sub(2) as usize,
+    );
     for line in wrapped_desc {
         lines.push(Line::from(line));
     }
@@ -480,7 +483,7 @@ fn render_npc_detail(f: &mut Frame, app: &App, area: Rect) {
             "═══ Notes ═══",
             Style::default().fg(Color::DarkGray),
         )));
-        let wrapped_notes = wrap_text(&npc.notes, inner_area.width as usize - 2);
+        let wrapped_notes = wrap_text(&npc.notes, inner_area.width.saturating_sub(2) as usize);
         for line in wrapped_notes {
             lines.push(Line::from(line));
         }
@@ -614,7 +617,10 @@ fn render_event_detail(f: &mut Frame, app: &App, area: Rect) {
     }
 
     // Description
-    let wrapped_desc = wrap_text(&event.description, inner_area.width as usize - 2);
+    let wrapped_desc = wrap_text(
+        &event.description,
+        inner_area.width.saturating_sub(2) as usize,
+    );
     for line in wrapped_desc {
         lines.push(Line::from(line));
     }
@@ -665,9 +671,9 @@ fn render_search_view(f: &mut Frame, _app: &App, area: Rect) {
 fn render_worldbook_help(f: &mut Frame, area: Rect) {
     let help_area = Rect {
         x: area.x,
-        y: area.y + area.height - 1,
+        y: area.y + area.height.saturating_sub(1),
         width: area.width,
-        height: 1,
+        height: area.height.min(1),
     };
 
     let help_text = "←→: Switch Tabs  ↑↓: Navigate/Focus  Enter: Expand  Q: Close";
