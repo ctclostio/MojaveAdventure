@@ -870,8 +870,15 @@ impl App {
         // Detect and remove repetitive/looping output
         result = Self::remove_repetitions(&result);
 
-        // Strip any remaining channel markers
-        Self::strip_channel_markers(&result)
+        // Strip any remaining channel markers, line by line: strip_channel_markers joins all
+        // whitespace, and paragraphs and lists need their line breaks
+        result
+            .lines()
+            .map(Self::strip_channel_markers)
+            .collect::<Vec<String>>()
+            .join("\n")
+            .trim()
+            .to_string()
     }
 
     /// Clean up degenerate punctuation patterns that indicate broken model output
@@ -2192,6 +2199,20 @@ mod tests {
         assert_eq!(
             App::remove_repetitions(input),
             "İpek waits. Élan the ghoul stares at you."
+        );
+    }
+
+    #[test]
+    fn test_stream_keeps_line_breaks() {
+        let mut app = create_test_app();
+        let tokens = [
+            "You see two doors:\n",
+            "- A red one\n- A blue",
+            " one\nWhich one?",
+        ];
+        assert_eq!(
+            stream_tokens(&mut app, &tokens).as_deref(),
+            Some("You see two doors:\n- A red one\n- A blue one\nWhich one?")
         );
     }
 }
