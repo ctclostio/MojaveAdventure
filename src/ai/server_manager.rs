@@ -5,7 +5,7 @@
 
 use crate::error::GameError;
 use anyhow::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::Duration;
 use tokio::time::sleep;
@@ -158,10 +158,33 @@ impl ServerManager {
             .open(&log_path)
             .map_err(|e| GameError::AIConnectionError(format!("Failed to open log file: {}", e)))?;
 
+        let child = Self::build_command(config, &executable, &model_path)
+            .stdout(log_file.try_clone().unwrap())
+            .stderr(log_file)
+            .spawn()
+            .map_err(|e| {
+                GameError::AIConnectionError(format!(
+                    "Failed to start {} server: {}. Make sure llama-server exists at {:?}",
+                    config.name, e, executable
+                ))
+            })?;
+
+        tracing::info!(
+            "Started {} server (PID: {}) - logs: {:?}",
+            config.name,
+            child.id(),
+            log_path
+        );
+
+        Ok(child)
+    }
+
+    /// Build the llama-server command line for a configuration
+    fn build_command(config: &ServerConfig, executable: &Path, model_path: &Path) -> Command {
         // Build command with required parameters
-        let mut cmd = Command::new(&executable);
+        let mut cmd = Command::new(executable);
         cmd.arg("-m")
-            .arg(&model_path)
+            .arg(model_path)
             .arg("--port")
             .arg(config.listen_port().to_string())
             .arg("-c")
@@ -184,6 +207,9 @@ impl ServerManager {
         if config.continuous_batching {
             cmd.arg("--cont-batching");
             speedhacks.push("cont-batch");
+        } else {
+            // On by default in llama.cpp, so it has to be turned off explicitly
+            cmd.arg("--no-cont-batching");
         }
 
         // Keep KV cache in VRAM (faster inference, uses more VRAM)
@@ -196,6 +222,8 @@ impl ServerManager {
         // No need to pass --mmap flag (it's not supported in newer versions)
         if config.mmap {
             speedhacks.push("mmap(default)");
+        } else {
+            cmd.arg("--no-mmap");
         }
 
         // Lock model in RAM to prevent swapping
@@ -229,25 +257,7 @@ impl ServerManager {
             speedhacks.join(", ")
         );
 
-        let child = cmd
-            .stdout(log_file.try_clone().unwrap())
-            .stderr(log_file)
-            .spawn()
-            .map_err(|e| {
-                GameError::AIConnectionError(format!(
-                    "Failed to start {} server: {}. Make sure llama-server exists at {:?}",
-                    config.name, e, executable
-                ))
-            })?;
-
-        tracing::info!(
-            "Started {} server (PID: {}) - logs: {:?}",
-            config.name,
-            child.id(),
-            log_path
-        );
-
-        Ok(child)
+        cmd
     }
 
     /// Check if a server is responding at the given URL
@@ -382,5 +392,29 @@ mod tests {
         assert_eq!(test_config("http://localhost:9090").listen_port(), 9090);
         assert_eq!(test_config("http://localhost").listen_port(), 8080);
         assert_eq!(test_config("not a url").listen_port(), 8080);
+    }
+
+    #[test]
+    fn test_command_turns_off_llama_defaults() {
+        let args = |config: &ServerConfig| -> Vec<String> {
+            ServerManager::build_command(config, &config.executable, &config.model_path)
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        let has = |args: &[String], flag: &str| args.iter().any(|arg| arg == flag);
+
+        let mut config = test_config("http://localhost:8080");
+        let enabled = args(&config);
+        assert!(has(&enabled, "--cont-batching"));
+        assert!(!has(&enabled, "--no-cont-batching"));
+        assert!(!has(&enabled, "--no-mmap"));
+
+        config.mmap = false;
+        config.continuous_batching = false;
+        let disabled = args(&config);
+        assert!(has(&disabled, "--no-mmap"));
+        assert!(has(&disabled, "--no-cont-batching"));
+        assert!(!has(&disabled, "--cont-batching"));
     }
 }
