@@ -193,7 +193,7 @@ fn render_vitals(
         .get_animated_hp(character.current_hp)
         .unwrap_or(character.current_hp);
 
-    let hp_ratio = display_hp as f64 / character.max_hp as f64;
+    let hp_ratio = bar_ratio(display_hp as f64, character.max_hp as f64);
     let hp_color = if hp_ratio > 0.6 {
         Color::Green
     } else if hp_ratio > 0.3 {
@@ -210,7 +210,7 @@ fn render_vitals(
     f.render_widget(hp_gauge, chunks[0]);
 
     // AP bar
-    let ap_ratio = character.current_ap as f64 / character.max_ap as f64;
+    let ap_ratio = bar_ratio(character.current_ap as f64, character.max_ap as f64);
     let ap_gauge = Gauge::default()
         .block(Block::default().borders(Borders::NONE))
         .gauge_style(Style::default().fg(Color::Yellow))
@@ -1025,10 +1025,10 @@ fn render_sheet_header(f: &mut Frame, character: &Character, area: Rect) {
 
 /// Render vitals section with progress bars
 fn render_sheet_vitals(f: &mut Frame, character: &Character, area: Rect) {
-    let hp_ratio = character.current_hp as f64 / character.max_hp as f64;
-    let ap_ratio = character.current_ap as f64 / character.max_ap as f64;
+    let hp_ratio = bar_ratio(character.current_hp as f64, character.max_hp as f64);
+    let ap_ratio = bar_ratio(character.current_ap as f64, character.max_ap as f64);
     let xp_next_level = (character.level + 1) * 1000;
-    let xp_ratio = character.experience as f64 / xp_next_level as f64;
+    let xp_ratio = bar_ratio(character.experience as f64, xp_next_level as f64);
 
     let lines = vec![
         Line::from(""),
@@ -1244,6 +1244,16 @@ fn make_stat_bar(value: u8, max: u8) -> String {
         "█".repeat(filled as usize),
         "░".repeat(empty as usize)
     )
+}
+
+/// Fraction of a bar to fill, always within 0.0..=1.0.
+/// `Gauge::ratio` panics on anything outside that range.
+fn bar_ratio(current: f64, max: f64) -> f64 {
+    if max > 0.0 {
+        (current / max).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// Helper: Make a progress bar
@@ -1496,4 +1506,18 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         .alignment(Alignment::Left);
 
     f.render_widget(paragraph, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_bar_ratio_stays_in_range() {
+        assert_eq!(bar_ratio(5.0, 10.0), 0.5);
+        // XP can pass the threshold, and saves can hold odd values
+        assert_eq!(bar_ratio(-15.0, 30.0), 0.0);
+        assert_eq!(bar_ratio(9000.0, 2000.0), 1.0);
+        assert_eq!(bar_ratio(0.0, 0.0), 0.0);
+    }
 }
