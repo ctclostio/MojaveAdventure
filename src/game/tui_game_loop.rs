@@ -168,6 +168,17 @@ async fn handle_key_event(
     key: KeyEvent,
     ai_dm: &AIDungeonMaster,
 ) -> anyhow::Result<()> {
+    // Ctrl+C quits from every view, and also while waiting for the AI: in raw
+    // mode it is an ordinary key press, so nothing else would stop the game
+    if key.code == KeyCode::Char('c')
+        && key
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::CONTROL)
+    {
+        app.should_quit = true;
+        return Ok(());
+    }
+
     // Don't process input while waiting for AI
     if app.waiting_for_ai {
         return Ok(());
@@ -190,15 +201,6 @@ async fn handle_key_event(
     }
 
     match key.code {
-        // Quit
-        KeyCode::Char('c')
-            if key
-                .modifiers
-                .contains(crossterm::event::KeyModifiers::CONTROL) =>
-        {
-            app.should_quit = true;
-        }
-
         // Navigation in view modes
         KeyCode::Esc => {
             if app.view_mode != crate::tui::app::ViewMode::Normal {
@@ -269,13 +271,6 @@ fn handle_game_over_keys(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Char('r') | KeyCode::Char('R') => app.restart_game(),
         KeyCode::Char('q') | KeyCode::Char('Q') => app.should_quit = true,
-        KeyCode::Char('c')
-            if key
-                .modifiers
-                .contains(crossterm::event::KeyModifiers::CONTROL) =>
-        {
-            app.should_quit = true;
-        }
         _ => {}
     }
 }
@@ -1106,5 +1101,31 @@ mod loop_tests {
 
         press(&mut app, KeyCode::Char('Q')).await;
         assert!(app.should_quit);
+    }
+
+    #[tokio::test]
+    async fn test_ctrl_c_quits_everywhere() {
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), crossterm::event::KeyModifiers::CONTROL);
+
+        for view_mode in [
+            ViewMode::Normal,
+            ViewMode::Worldbook,
+            ViewMode::Equipment,
+            ViewMode::GameOver,
+        ] {
+            let mut app = test_app();
+            app.set_view_mode(view_mode.clone());
+            handle_key_event(&mut app, ctrl_c, &test_ai())
+                .await
+                .unwrap();
+            assert!(app.should_quit, "ignored in {:?} view", view_mode);
+        }
+
+        let mut app = test_app();
+        app.waiting_for_ai = true;
+        handle_key_event(&mut app, ctrl_c, &test_ai())
+            .await
+            .unwrap();
+        assert!(app.should_quit, "ignored while waiting for the AI");
     }
 }
