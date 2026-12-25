@@ -949,6 +949,15 @@ impl App {
 
         let normalized: Vec<String> = sentences.iter().map(|s| normalize(s)).collect();
 
+        // Byte offset in `content` just past a sentence, including all of its punctuation
+        let sentence_end = |index: usize| -> usize {
+            let sentence = sentences[index];
+            let end = sentence.as_ptr() as usize - content.as_ptr() as usize + sentence.len();
+            content[end..]
+                .find(|c| !matches!(c, '.' | '!' | '?'))
+                .map_or(content.len(), |len| end + len)
+        };
+
         // Find repeating patterns - look for sequences that repeat
         // Start with longer potential repeating units (more likely to be meaningful)
         // Include unit_len of 1 to catch single sentence repetition
@@ -975,8 +984,19 @@ impl App {
                 }
             }
 
+            // A short sentence said three times and followed by something else is emphasis
+            // ("Click. Click. Click. The gun is empty."), not a loop. A loop may stop in the
+            // middle of a repeat when the token limit cuts it off.
+            let rest = &normalized[i..];
+            let runs_to_end = rest.len() <= unit_len
+                && rest
+                    .iter()
+                    .zip(&first_unit)
+                    .all(|(s, u)| u.starts_with(s.as_str()));
+            let is_meaningful = first_unit.iter().map(|s| s.len()).sum::<usize>() > 20;
+
             // If we found 3+ repeats of a meaningful unit, truncate to first occurrence
-            if repeat_count >= 3 {
+            if repeat_count >= 3 && (runs_to_end || is_meaningful) {
                 tracing::warn!(
                     "Detected repetition: {} sentences repeated {} times, truncating",
                     unit_len,
@@ -984,22 +1004,7 @@ impl App {
                 );
 
                 // Reconstruct just the first unit with original punctuation
-                // Find the end of the first unit in the original content
-                let mut end_pos = 0;
-                let mut sentence_count = 0;
-                for (i, c) in content.char_indices() {
-                    if c == '.' || c == '!' || c == '?' {
-                        sentence_count += 1;
-                        if sentence_count == unit_len {
-                            end_pos = i + 1;
-                            break;
-                        }
-                    }
-                }
-
-                if end_pos > 0 && end_pos < content.len() {
-                    return content[..end_pos].trim().to_string();
-                }
+                return content[..sentence_end(unit_len - 1)].trim().to_string();
             }
         }
 
@@ -1026,14 +1031,8 @@ impl App {
                 if consecutive_dupes >= 2 {
                     tracing::warn!("Detected consecutive duplicate sentence, truncating");
                     // Find first occurrence and cut there
-                    if let Some(pos) = content.to_lowercase().find(&last_sentence) {
-                        let end_pos = content[pos..]
-                            .find(['.', '!', '?'])
-                            .map(|p| pos + p + 1)
-                            .unwrap_or(content.len());
-                        if end_pos < content.len() {
-                            return content[..end_pos].trim().to_string();
-                        }
+                    if let Some(first) = normalized.iter().position(|s| *s == last_sentence) {
+                        return content[..sentence_end(first)].trim().to_string();
                     }
                 }
 
@@ -2167,6 +2166,32 @@ mod tests {
         assert_eq!(
             stream_tokens(&mut app, &tokens).as_deref(),
             Some("Radroaches swarm the hall.")
+        );
+    }
+
+    #[test]
+    fn test_remove_repetitions_keeps_text_after_short_repeat() {
+        let input = "Click. Click. Click. The pistol is empty.";
+        assert_eq!(App::remove_repetitions(input), input);
+
+        // A short unit that loops until it is cut off is still a loop
+        assert_eq!(App::remove_repetitions("Run! Run! Run! Run! Ru"), "Run!");
+    }
+
+    #[test]
+    fn test_remove_repetitions_unit_with_ellipsis() {
+        let input = "You wait... nothing. You wait... nothing. You wait... nothing.";
+        assert_eq!(App::remove_repetitions(input), "You wait... nothing.");
+    }
+
+    #[test]
+    fn test_remove_repetitions_length_changing_lowercase() {
+        // 'İ' is one byte longer in lowercase, so offsets there do not fit the original
+        let input = "İpek waits. Élan the ghoul stares at you. Élan the ghoul stares at you. \
+                     Élan the ghoul stares at you.";
+        assert_eq!(
+            App::remove_repetitions(input),
+            "İpek waits. Élan the ghoul stares at you."
         );
     }
 }
