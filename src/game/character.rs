@@ -314,11 +314,12 @@ impl Character {
     }
 
     pub fn use_consumable(&mut self, item_id: &str) -> Result<String, String> {
-        // Find the item
+        // Find the item: exact ID first, then ID or display name in any case
         let item_index = self
             .inventory
             .iter()
             .position(|i| i.id == item_id)
+            .or_else(|| self.inventory.iter().position(|i| i.matches_query(item_id)))
             .ok_or_else(|| "Item not found in inventory".to_string())?;
 
         // Clone the effect to avoid borrow issues

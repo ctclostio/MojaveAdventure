@@ -94,6 +94,32 @@ fn test_consumable_not_in_inventory() {
 }
 
 #[test]
+fn test_consumable_found_by_displayed_name() {
+    // The inventory view lists "Stimpak" and "RadAway", never the IDs
+    for typed in ["Stimpak", "RadAway", "STIMPAK"] {
+        let mut character = create_test_character("Test");
+        let result = character.use_consumable(typed);
+        assert!(result.is_ok(), "'use {}' failed: {:?}", typed, result);
+    }
+
+    // Names with spaces, where the ID has an underscore
+    let mut character = create_test_character("Test");
+    character.inventory.push(Item::new_consumable(
+        "super_stimpak",
+        "Super Stimpak",
+        "Test",
+        ConsumableEffect::Healing(60),
+        100,
+    ));
+    assert!(character.use_consumable("super stimpak").is_ok());
+    assert!(character.find_item_by_id("super_stimpak").is_none());
+    assert!(
+        character.find_item_by_id("stimpak").is_some(),
+        "Only the named item should be used up"
+    );
+}
+
+#[test]
 fn test_consumable_wrong_type() {
     let mut character = create_test_character("Test");
 

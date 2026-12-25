@@ -238,6 +238,14 @@ impl Item {
             quantity: 1,
         }
     }
+
+    /// Whether player-typed text refers to this item, by ID or display name.
+    ///
+    /// The inventory view only shows the name ("Super Stimpak"), so that has to
+    /// work as well as the ID ("super_stimpak"). Letter case is ignored.
+    pub fn matches_query(&self, query: &str) -> bool {
+        self.id.eq_ignore_ascii_case(query) || self.name.eq_ignore_ascii_case(query)
+    }
 }
 
 // Test-only helper methods
