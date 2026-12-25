@@ -192,8 +192,8 @@ impl Config {
 
     /// Load configuration with environment variable overrides
     pub fn load_with_env() -> Result<Self, GameError> {
-        let mut config = Self::load().unwrap_or_else(|_| {
-            tracing::warn!("Failed to load config.toml, using defaults");
+        let mut config = Self::load().unwrap_or_else(|e| {
+            tracing::warn!("Failed to load config.toml, using defaults: {}", e);
             Self::default()
         });
 
