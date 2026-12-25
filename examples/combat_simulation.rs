@@ -79,7 +79,9 @@ fn main() {
     println!();
 
     // Combat loop
+    let mut rounds_fought = 0;
     while combat.active {
+        rounds_fought = combat.round; // end_combat() resets the counter
         println!(
             "{}",
             format!("▼ ROUND {} ▼", combat.round).bold().bright_cyan()
@@ -110,7 +112,7 @@ fn main() {
 
             let enemy = &mut combat.enemies[i];
             let player_skill = player.get_weapon_skill();
-            let enemy_ac = 10 + enemy.armor_class;
+            let enemy_ac = enemy.armor_class;
 
             println!(
                 "  {} Attacking {} (AC: {})...",
@@ -267,7 +269,7 @@ fn main() {
     println!("\n{}", "=== Combat Statistics ===".bold());
     println!("  Final Player HP: {}/{}", player.current_hp, player.max_hp);
     println!("  Player XP: {}", player.experience);
-    println!("  Combat lasted {} rounds", combat.round);
+    println!("  Combat lasted {} rounds", rounds_fought);
     println!();
     println!("{}", "Combat simulation complete!".bright_cyan());
 }
