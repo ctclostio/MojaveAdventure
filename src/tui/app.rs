@@ -412,22 +412,11 @@ impl App {
         ];
         for marker in &final_markers {
             if let Some(pos) = self.thinking_line_buffer.find(marker) {
-                // Found final marker - switch out of thinking mode and extract content after it
+                // Found final marker - switch out of thinking mode and keep the content after
+                // it in the buffer, where the rest of its line will be appended
                 self.in_thinking_mode = false;
-                let after_marker = self.thinking_line_buffer[pos + marker.len()..].to_string();
-                self.thinking_line_buffer = after_marker;
-
-                // Add any content after the marker to filtered output (if not meta-commentary)
-                if !self.thinking_line_buffer.is_empty() {
-                    let cleaned = Self::strip_channel_markers(&self.thinking_line_buffer);
-                    if !cleaned.is_empty() && !Self::is_meta_commentary(&cleaned) {
-                        if let Some(ref mut filtered) = self.filtered_streaming_message {
-                            filtered.push_str(&cleaned);
-                        }
-                    }
-                    self.thinking_line_buffer.clear();
-                }
-                return;
+                self.thinking_line_buffer.drain(..pos + marker.len());
+                break;
             }
         }
 
@@ -2168,6 +2157,16 @@ mod tests {
         assert_eq!(
             stream_tokens(&mut app, &["We should describe the environment."]),
             None
+        );
+    }
+
+    #[test]
+    fn test_stream_text_in_same_token_as_final_marker() {
+        let mut app = create_test_app();
+        let tokens = ["<think>plan", "</think>Rad", "roaches swarm", " the hall."];
+        assert_eq!(
+            stream_tokens(&mut app, &tokens).as_deref(),
+            Some("Radroaches swarm the hall.")
         );
     }
 }
