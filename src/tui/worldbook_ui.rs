@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
 
@@ -142,6 +142,7 @@ fn render_locations_list(f: &mut Frame, app: &App, area: Rect) {
 
     let locations = browser.get_sorted_locations(worldbook);
     let mut items = vec![];
+    let mut selected_row = 0; // Expanded locations add rows, so this is not the index
 
     for (i, (_id, location)) in locations.iter().enumerate() {
         let is_selected = i == browser.selected_index;
@@ -184,6 +185,9 @@ fn render_locations_list(f: &mut Frame, app: &App, area: Rect) {
             visit_status
         );
 
+        if is_selected {
+            selected_row = items.len();
+        }
         items.push(ListItem::new(line).style(style));
 
         // Show children if expanded
@@ -198,8 +202,9 @@ fn render_locations_list(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
-    let list = List::new(items);
-    f.render_widget(list, inner_area);
+    // Scroll far enough to keep the selection in view
+    let mut state = ListState::default().with_selected(Some(selected_row));
+    f.render_stateful_widget(List::new(items), inner_area, &mut state);
 }
 
 /// Render location detail
@@ -236,7 +241,10 @@ fn render_location_detail(f: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::from(""));
 
     // Description
-    let wrapped_desc = wrap_text(&location.description, inner_area.width as usize - 2);
+    let wrapped_desc = wrap_text(
+        &location.description,
+        inner_area.width.saturating_sub(2) as usize,
+    );
     for line in wrapped_desc {
         lines.push(Line::from(line));
     }
@@ -303,8 +311,7 @@ fn render_location_detail(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
-    let paragraph = Paragraph::new(lines);
-    f.render_widget(paragraph, inner_area);
+    render_detail_lines(f, lines, browser.detail_scroll, inner_area);
 }
 
 /// Render NPCs list
@@ -385,8 +392,9 @@ fn render_npcs_list(f: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
 
-    let list = List::new(items);
-    f.render_widget(list, inner_area);
+    // Scroll far enough to keep the selection in view
+    let mut state = ListState::default().with_selected(Some(browser.selected_index));
+    f.render_stateful_widget(List::new(items), inner_area, &mut state);
 }
 
 /// Render NPC detail
@@ -480,14 +488,13 @@ fn render_npc_detail(f: &mut Frame, app: &App, area: Rect) {
             "═══ Notes ═══",
             Style::default().fg(Color::DarkGray),
         )));
-        let wrapped_notes = wrap_text(&npc.notes, inner_area.width as usize - 2);
+        let wrapped_notes = wrap_text(&npc.notes, inner_area.width.saturating_sub(2) as usize);
         for line in wrapped_notes {
             lines.push(Line::from(line));
         }
     }
 
-    let paragraph = Paragraph::new(lines);
-    f.render_widget(paragraph, inner_area);
+    render_detail_lines(f, lines, browser.detail_scroll, inner_area);
 }
 
 /// Render events list
@@ -565,8 +572,9 @@ fn render_events_list(f: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
 
-    let list = List::new(items);
-    f.render_widget(list, inner_area);
+    // Scroll far enough to keep the selection in view
+    let mut state = ListState::default().with_selected(Some(browser.selected_index));
+    f.render_stateful_widget(List::new(items), inner_area, &mut state);
 }
 
 /// Render event detail
@@ -614,7 +622,10 @@ fn render_event_detail(f: &mut Frame, app: &App, area: Rect) {
     }
 
     // Description
-    let wrapped_desc = wrap_text(&event.description, inner_area.width as usize - 2);
+    let wrapped_desc = wrap_text(
+        &event.description,
+        inner_area.width.saturating_sub(2) as usize,
+    );
     for line in wrapped_desc {
         lines.push(Line::from(line));
     }
@@ -638,8 +649,26 @@ fn render_event_detail(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
-    let paragraph = Paragraph::new(lines);
-    f.render_widget(paragraph, inner_area);
+    render_detail_lines(f, lines, browser.detail_scroll, inner_area);
+}
+
+/// Draw the lines of a detail panel, wrapped to its width and scrolled
+fn render_detail_lines(f: &mut Frame, lines: Vec<Line>, scroll: usize, area: Rect) {
+    // One column less than the panel, so that this never counts too few rows
+    let width = area.width.saturating_sub(1) as usize;
+    let rows: usize = lines
+        .iter()
+        .map(|line| {
+            let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+            wrap_text(&text, width).len()
+        })
+        .sum();
+    let max_scroll = rows.saturating_sub(area.height as usize);
+
+    let paragraph = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .scroll((scroll.min(max_scroll) as u16, 0));
+    f.render_widget(paragraph, area);
 }
 
 /// Render search view
@@ -665,9 +694,9 @@ fn render_search_view(f: &mut Frame, _app: &App, area: Rect) {
 fn render_worldbook_help(f: &mut Frame, area: Rect) {
     let help_area = Rect {
         x: area.x,
-        y: area.y + area.height - 1,
+        y: area.y + area.height.saturating_sub(1),
         width: area.width,
-        height: 1,
+        height: area.height.min(1),
     };
 
     let help_text = "←→: Switch Tabs  ↑↓: Navigate/Focus  Enter: Expand  Q: Close";
@@ -716,11 +745,25 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// Truncate string to fit within a given length
+/// Truncate string to fit within a given number of characters
 fn truncate_string(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
+    if s.chars().count() <= max_len {
         s.to_string()
     } else {
-        format!("{}...", &s[..max_len.saturating_sub(3)])
+        let kept: String = s.chars().take(max_len.saturating_sub(3)).collect();
+        format!("{}...", kept)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_truncate_string_multibyte() {
+        assert_eq!(truncate_string("Vault 13", 25), "Vault 13");
+        // Byte 7 falls inside the curly apostrophe
+        assert_eq!(truncate_string("Trader’s caravan", 10), "Trader’...");
+        assert_eq!(truncate_string("éééé", 4), "éééé");
     }
 }

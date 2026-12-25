@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Gauge, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap},
     Frame,
 };
 
@@ -193,7 +193,7 @@ fn render_vitals(
         .get_animated_hp(character.current_hp)
         .unwrap_or(character.current_hp);
 
-    let hp_ratio = display_hp as f64 / character.max_hp as f64;
+    let hp_ratio = bar_ratio(display_hp as f64, character.max_hp as f64);
     let hp_color = if hp_ratio > 0.6 {
         Color::Green
     } else if hp_ratio > 0.3 {
@@ -210,7 +210,7 @@ fn render_vitals(
     f.render_widget(hp_gauge, chunks[0]);
 
     // AP bar
-    let ap_ratio = character.current_ap as f64 / character.max_ap as f64;
+    let ap_ratio = bar_ratio(character.current_ap as f64, character.max_ap as f64);
     let ap_gauge = Gauge::default()
         .block(Block::default().borders(Borders::NONE))
         .gauge_style(Style::default().fg(Color::Yellow))
@@ -226,16 +226,12 @@ fn render_vitals(
         .get_animated_xp(character.experience)
         .unwrap_or(character.experience);
 
-    let xp_for_next_level = (character.level * 1000) as i32;
     let xp_in_current_level = display_xp % 1000;
     let xp_ratio = xp_in_current_level as f64 / 1000.0;
     let xp_gauge = Gauge::default()
         .block(Block::default().borders(Borders::NONE))
         .gauge_style(Style::default().fg(Color::Cyan))
-        .label(format!(
-            "⭐ XP {}/{}",
-            xp_in_current_level, xp_for_next_level
-        ))
+        .label(format!("⭐ XP {}/1000", xp_in_current_level))
         .ratio(xp_ratio);
     f.render_widget(xp_gauge, chunks[2]);
 }
@@ -430,8 +426,9 @@ fn render_message_log(f: &mut Frame, app: &App, area: Rect) {
     // Calculate available height for messages
     let available_height = inner_area.height as usize;
 
-    // Get visible messages
-    let messages = app.get_visible_messages(available_height);
+    // Lay out the whole log: a message takes several lines, so which ones are
+    // visible is only known once they have been wrapped
+    let messages = app.get_visible_messages(app.message_log.len());
 
     // Create lines with proper formatting - pre-allocate for better performance
     let mut lines: Vec<Line> = Vec::with_capacity(available_height);
@@ -459,7 +456,8 @@ fn render_message_log(f: &mut Frame, app: &App, area: Rect) {
             };
 
             // Wrap text to fit width
-            let wrapped_lines = wrap_text(&msg.content, inner_area.width as usize - 2);
+            let wrapped_lines =
+                wrap_text(&msg.content, inner_area.width.saturating_sub(2) as usize);
             for line_text in wrapped_lines {
                 lines.push(Line::from(Span::styled(line_text, style)));
             }
@@ -508,22 +506,53 @@ fn render_message_log(f: &mut Frame, app: &App, area: Rect) {
         ]));
     }
 
-    let paragraph = Paragraph::new(lines);
+    // Keep the newest lines in view, or move up from there if scrolled
+    let lines_below = log_lines_below(
+        lines.len(),
+        available_height,
+        app.message_log.len(),
+        app.scroll_offset,
+    );
+    let start = lines.len().saturating_sub(available_height + lines_below);
+    let visible_lines: Vec<Line> = lines
+        .into_iter()
+        .skip(start)
+        .take(available_height)
+        .collect();
+
+    let paragraph = Paragraph::new(visible_lines);
     f.render_widget(paragraph, inner_area);
 
     // Show scroll indicator if scrolled
-    if app.scroll_offset > 0 {
-        let scroll_text = format!("↑ Scrolled up {} messages", app.scroll_offset);
+    if lines_below > 0 {
+        let scroll_text = format!("↑ Scrolled up {} lines", lines_below);
+        let scroll_width = (scroll_text.chars().count() as u16 + 2).min(inner_area.width);
         let scroll_area = Rect {
-            x: inner_area.x + inner_area.width - scroll_text.len() as u16 - 2,
+            x: inner_area.x + inner_area.width - scroll_width,
             y: inner_area.y,
-            width: scroll_text.len() as u16 + 2,
-            height: 1,
+            width: scroll_width,
+            height: inner_area.height.min(1),
         };
         let scroll_widget = Paragraph::new(scroll_text)
             .style(Style::default().fg(Color::Yellow).bg(Color::DarkGray));
         f.render_widget(scroll_widget, scroll_area);
     }
+}
+
+/// How many log lines to leave hidden below the view.
+///
+/// `scroll_offset` counts steps from 0 to `message_count - 1`. Each step moves by
+/// the same number of lines, so that the last step reaches the top of the log and
+/// a message taller than the view can still be read from its first line.
+fn log_lines_below(
+    total_lines: usize,
+    height: usize,
+    message_count: usize,
+    scroll_offset: usize,
+) -> usize {
+    let max_scroll = total_lines.saturating_sub(height);
+    let steps = message_count.saturating_sub(1).max(1);
+    (scroll_offset * max_scroll.div_ceil(steps)).min(max_scroll)
 }
 
 /// Render inventory view
@@ -694,8 +723,9 @@ fn render_equipment_menu(f: &mut Frame, app: &App, area: Rect) {
             })
             .collect();
 
-        let list = List::new(items);
-        f.render_widget(list, list_inner);
+        // Scroll far enough to keep the selection in view
+        let mut state = ListState::default().with_selected(Some(selected_index));
+        f.render_stateful_widget(List::new(items), list_inner, &mut state);
 
         // Right panel: Details and comparison
         let details_block = Block::default()
@@ -942,7 +972,7 @@ fn render_equipment_menu(f: &mut Frame, app: &App, area: Rect) {
             Span::styled(" - Navigate", Style::default().fg(Color::White)),
         ]));
 
-        let paragraph = Paragraph::new(lines);
+        let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
         f.render_widget(paragraph, details_inner);
     }
 }
@@ -1025,10 +1055,10 @@ fn render_sheet_header(f: &mut Frame, character: &Character, area: Rect) {
 
 /// Render vitals section with progress bars
 fn render_sheet_vitals(f: &mut Frame, character: &Character, area: Rect) {
-    let hp_ratio = character.current_hp as f64 / character.max_hp as f64;
-    let ap_ratio = character.current_ap as f64 / character.max_ap as f64;
-    let xp_next_level = (character.level + 1) * 1000;
-    let xp_ratio = character.experience as f64 / xp_next_level as f64;
+    let hp_ratio = bar_ratio(character.current_hp as f64, character.max_hp as f64);
+    let ap_ratio = bar_ratio(character.current_ap as f64, character.max_ap as f64);
+    let xp_next_level = character.xp_for_next_level();
+    let xp_ratio = bar_ratio(character.experience as f64, xp_next_level as f64);
 
     let lines = vec![
         Line::from(""),
@@ -1157,7 +1187,7 @@ fn render_sheet_skills(f: &mut Frame, character: &Character, area: Rect) {
         ("Sneak", skills.sneak),
         ("Doctor", skills.doctor),
     ];
-    skill_list.sort_by(|a, b| b.1.cmp(&a.1));
+    skill_list.sort_by_key(|skill| std::cmp::Reverse(skill.1));
     let top_skills: Vec<_> = skill_list.into_iter().take(4).collect();
 
     let mut lines = vec![
@@ -1246,6 +1276,16 @@ fn make_stat_bar(value: u8, max: u8) -> String {
     )
 }
 
+/// Fraction of a bar to fill, always within 0.0..=1.0.
+/// `Gauge::ratio` panics on anything outside that range.
+fn bar_ratio(current: f64, max: f64) -> f64 {
+    if max > 0.0 {
+        (current / max).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Helper: Make a progress bar
 fn make_progress_bar(
     ratio: f64,
@@ -1262,12 +1302,21 @@ fn make_progress_bar(
 fn render_input_bar(f: &mut Frame, app: &App, area: Rect) {
     use crate::tui::theme::PipBoyTheme;
 
+    // Columns from the start of the line to the cursor, "> " included.
+    // cursor_position counts characters, and some take two columns
+    let before_cursor: String = app.input.chars().take(app.cursor_position).collect();
+    let cursor_column = 2 + Span::raw(before_cursor).width();
+    let visible_columns = area.width.saturating_sub(2) as usize;
+    let mut hidden_columns = 0;
+
     let (input_text, style) = if app.waiting_for_ai {
         // Show animated loading spinner
         let spinner_frame = app.loading_spinner.current();
         let text = format!("{} Waiting for Dungeon Master...", spinner_frame);
         (text, PipBoyTheme::loading())
     } else {
+        // Input longer than the bar: move it left to keep the cursor in view
+        hidden_columns = (cursor_column + 1).saturating_sub(visible_columns);
         (format!("> {}", app.input), PipBoyTheme::text())
     };
 
@@ -1276,13 +1325,17 @@ fn render_input_bar(f: &mut Frame, app: &App, area: Rect) {
         .border_style(PipBoyTheme::border())
         .border_type(BorderType::Double);
 
-    let paragraph = Paragraph::new(input_text).style(style).block(block);
+    let paragraph = Paragraph::new(input_text)
+        .style(style)
+        .block(block)
+        .scroll((0, hidden_columns as u16));
 
     f.render_widget(paragraph, area);
 
     // Set cursor position
     if !app.waiting_for_ai {
-        f.set_cursor_position((area.x + app.cursor_position as u16 + 3, area.y + 1));
+        let column = cursor_column.saturating_sub(hidden_columns) as u16;
+        f.set_cursor_position((area.x + 1 + column, area.y + 1));
     }
 }
 
@@ -1336,12 +1389,13 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// Truncate string to fit within a given length
+/// Truncate string to fit within a given number of characters
 fn truncate_string(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
+    if s.chars().count() <= max_len {
         s.to_string()
     } else {
-        format!("{}...", &s[..max_len.saturating_sub(3)])
+        let kept: String = s.chars().take(max_len.saturating_sub(3)).collect();
+        format!("{}...", kept)
     }
 }
 
@@ -1496,4 +1550,203 @@ fn render_status_bar(f: &mut Frame, app: &App, area: Rect) {
         .alignment(Alignment::Left);
 
     f.render_widget(paragraph, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::character::Special;
+    use crate::game::GameState;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn test_app() -> App {
+        App::new(GameState::new(Character::new(
+            "Test".to_string(),
+            Special::new(),
+        )))
+    }
+
+    /// Render a whole frame and return it as text, one line per row
+    fn draw(app: &App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_render_tiny_terminals() {
+        let mut app = test_app();
+        app.add_message("A few words to wrap".to_string(), MessageType::System);
+        app.add_message("And a few more".to_string(), MessageType::System);
+
+        for mode in [ViewMode::Normal, ViewMode::Worldbook] {
+            app.view_mode = mode;
+            for offset in [0, 1] {
+                app.scroll_offset = offset;
+                for width in 1..45 {
+                    for height in 1..12 {
+                        draw(&app, width, height);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_bar_ratio_stays_in_range() {
+        assert_eq!(bar_ratio(5.0, 10.0), 0.5);
+        // XP can pass the threshold, and saves can hold odd values
+        assert_eq!(bar_ratio(-15.0, 30.0), 0.0);
+        assert_eq!(bar_ratio(9000.0, 2000.0), 1.0);
+        assert_eq!(bar_ratio(0.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn test_truncate_string_multibyte() {
+        assert_eq!(truncate_string("Vault 13", 25), "Vault 13");
+        // Byte 7 falls inside the curly apostrophe
+        assert_eq!(truncate_string("Trader’s caravan", 10), "Trader’...");
+        assert_eq!(truncate_string("éééé", 4), "éééé");
+    }
+
+    #[test]
+    fn test_message_log_shows_newest_message() {
+        let mut app = test_app();
+        for i in 0..20 {
+            app.add_message(format!("message number {}", i), MessageType::System);
+        }
+
+        let screen = draw(&app, 100, 30);
+        assert!(screen.contains("message number 19"));
+        assert!(!screen.contains("message number 0 "));
+
+        // The reply being streamed is the newest thing in the log
+        app.is_streaming = true;
+        app.filtered_streaming_message = Some("The door opens".to_string());
+        assert!(draw(&app, 100, 30).contains("The door opens"));
+
+        // Scrolling all the way up reaches the oldest message
+        app.filtered_streaming_message = None;
+        app.is_streaming = false;
+        for _ in 0..100 {
+            app.scroll_up();
+        }
+        assert!(draw(&app, 100, 30).contains("Scrolled up"));
+        assert!(draw(&app, 100, 30).contains("DUNGEON MASTER"));
+    }
+
+    #[test]
+    fn test_log_lines_below() {
+        // Everything fits: nothing to scroll
+        assert_eq!(log_lines_below(10, 20, 5, 3), 0);
+        // Not scrolled: anchored to the newest line
+        assert_eq!(log_lines_below(50, 20, 4, 0), 0);
+        // 30 hidden lines over 3 steps, ending exactly at the top
+        assert_eq!(log_lines_below(50, 20, 4, 1), 10);
+        assert_eq!(log_lines_below(50, 20, 4, 3), 30);
+        assert_eq!(log_lines_below(51, 20, 4, 3), 31);
+        assert_eq!(log_lines_below(50, 20, 0, 0), 0);
+    }
+
+    #[test]
+    fn test_lists_keep_the_selection_in_view() {
+        use crate::tui::worldbook_browser::WorldbookTab;
+
+        let mut app = test_app();
+        let weapon = app.game_state.character.inventory[0].clone();
+        for i in 0..40 {
+            let mut item = weapon.clone();
+            item.id = format!("copy_{}", i).into();
+            app.game_state.character.inventory.push(item);
+        }
+        app.view_mode = ViewMode::Equipment;
+        app.equipment_selected_index = 35;
+        assert!(draw(&app, 120, 30).contains("► "));
+
+        app.view_mode = ViewMode::Worldbook;
+        app.worldbook_browser.focus_list();
+        app.worldbook_browser.active_tab = WorldbookTab::Events;
+        app.worldbook_browser.selected_index = 35;
+        for i in 0..40 {
+            app.game_state
+                .worldbook
+                .events
+                .push(crate::game::worldbook::WorldEvent {
+                    timestamp: "".into(),
+                    location: None,
+                    event_type: "discovery".into(),
+                    description: format!("Event {}", i).into(),
+                    entities: vec![],
+                });
+        }
+        assert!(draw(&app, 120, 30).contains("► "));
+    }
+
+    #[test]
+    fn test_worldbook_details_wrap_and_scroll() {
+        let mut app = test_app();
+        app.view_mode = ViewMode::Worldbook;
+        app.game_state.worldbook = crate::game::worldbook::Worldbook::new();
+        app.game_state
+            .worldbook
+            .add_location(crate::game::worldbook::Location {
+                id: "vault".into(),
+                name: "Vault".into(),
+                name_lowercase: "vault".into(),
+                description: "A vault".into(),
+                location_type: "vault".into(),
+                npcs_present: vec![],
+                atmosphere: Some(format!("{}claustrophobic", "very ".repeat(12)).into()),
+                first_visited: None,
+                last_visited: None,
+                visit_count: 0,
+                notes: (0..40).map(|i| format!("note_{}", i).into()).collect(),
+                state: Default::default(),
+            });
+
+        let screen = draw(&app, 100, 30);
+        assert!(screen.contains("claustrophobic"));
+        assert!(!screen.contains("note_39"));
+
+        for _ in 0..100 {
+            app.worldbook_browser.scroll_detail_down(100);
+        }
+        assert!(draw(&app, 100, 30).contains("note_39"));
+    }
+
+    #[test]
+    fn test_input_bar_follows_the_cursor() {
+        let mut app = test_app();
+        app.input = format!("I walk to {} gate", "the old rusty ".repeat(5));
+        app.move_cursor_end();
+        let screen = draw(&app, 80, 30);
+        assert!(screen.contains("rusty  gate"));
+        assert!(!screen.contains("> I walk"));
+
+        app.move_cursor_start();
+        assert!(draw(&app, 80, 30).contains("> I walk"));
+    }
+
+    #[test]
+    fn test_input_bar_cursor_column() {
+        // Accented letters take several bytes but one column, CJK characters two columns
+        for (input, columns) in [("cafe", 4), ("café", 4), ("你好", 4)] {
+            let mut app = test_app();
+            app.input = input.to_string();
+            app.move_cursor_end();
+
+            let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+            terminal.draw(|f| render(f, &app)).unwrap();
+            // Sidebar (35), border (1) and "> " (2) come first
+            let cursor = terminal.get_cursor_position().unwrap();
+            assert_eq!(cursor.x, 38 + columns, "{}", input);
+        }
+    }
 }

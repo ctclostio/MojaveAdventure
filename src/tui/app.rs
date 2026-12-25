@@ -26,7 +26,7 @@ pub struct App {
     /// Current input buffer (what the user is typing)
     pub input: String,
 
-    /// Input cursor position
+    /// Input cursor position, counted in characters (not bytes)
     pub cursor_position: usize,
 
     /// Game state reference
@@ -236,16 +236,26 @@ impl App {
 
     /// Handle character input
     pub fn enter_char(&mut self, c: char) {
-        self.input.insert(self.cursor_position, c);
+        let byte_pos = self.byte_index(self.cursor_position);
+        self.input.insert(byte_pos, c);
         self.cursor_position += 1;
     }
 
     /// Handle backspace
     pub fn delete_char(&mut self) {
         if self.cursor_position > 0 {
-            self.input.remove(self.cursor_position - 1);
+            let byte_pos = self.byte_index(self.cursor_position - 1);
+            self.input.remove(byte_pos);
             self.cursor_position -= 1;
         }
+    }
+
+    /// Byte offset in `input` of the character at `char_pos` (end of input if past it)
+    fn byte_index(&self, char_pos: usize) -> usize {
+        self.input
+            .char_indices()
+            .nth(char_pos)
+            .map_or(self.input.len(), |(i, _)| i)
     }
 
     /// Move cursor left
@@ -257,7 +267,7 @@ impl App {
 
     /// Move cursor right
     pub fn move_cursor_right(&mut self) {
-        if self.cursor_position < self.input.len() {
+        if self.cursor_position < self.input.chars().count() {
             self.cursor_position += 1;
         }
     }
@@ -269,7 +279,7 @@ impl App {
 
     /// Move cursor to end
     pub fn move_cursor_end(&mut self) {
-        self.cursor_position = self.input.len();
+        self.cursor_position = self.input.chars().count();
     }
 
     /// Get the current input and clear it
@@ -402,27 +412,17 @@ impl App {
         ];
         for marker in &final_markers {
             if let Some(pos) = self.thinking_line_buffer.find(marker) {
-                // Found final marker - switch out of thinking mode and extract content after it
+                // Found final marker - switch out of thinking mode and keep the content after
+                // it in the buffer, where the rest of its line will be appended
                 self.in_thinking_mode = false;
-                let after_marker = self.thinking_line_buffer[pos + marker.len()..].to_string();
-                self.thinking_line_buffer = after_marker;
-
-                // Add any content after the marker to filtered output (if not meta-commentary)
-                if !self.thinking_line_buffer.is_empty() {
-                    let cleaned = Self::strip_channel_markers(&self.thinking_line_buffer);
-                    if !cleaned.is_empty() && !Self::is_meta_commentary(&cleaned) {
-                        if let Some(ref mut filtered) = self.filtered_streaming_message {
-                            filtered.push_str(&cleaned);
-                        }
-                    }
-                    self.thinking_line_buffer.clear();
-                }
-                return;
+                self.thinking_line_buffer.drain(..pos + marker.len());
+                break;
             }
         }
 
-        // Check if we're in thinking mode (analysis channel or emoji indicators)
-        if Self::is_thinking_indicator(&self.thinking_line_buffer) {
+        // Check if we're in thinking mode (analysis channel or <think> tag). An emoji only
+        // marks its own line as thinking, so those are dropped line by line below.
+        if Self::opens_thinking_block(&self.thinking_line_buffer) {
             self.in_thinking_mode = true;
         }
 
@@ -443,7 +443,8 @@ impl App {
             "here's what happens:",
         ];
 
-        let lower_buffer = self.thinking_line_buffer.to_lowercase();
+        // ASCII lowercase keeps byte offsets valid in the original text
+        let lower_buffer = self.thinking_line_buffer.to_ascii_lowercase();
         for delimiter in &narrative_delimiters {
             if let Some(pos) = lower_buffer.find(delimiter) {
                 // Found narrative delimiter - skip everything before it
@@ -475,7 +476,6 @@ impl App {
             let is_thinking = Self::is_thinking_indicator(trimmed);
 
             if is_thinking {
-                self.in_thinking_mode = true;
                 tracing::trace!("Filtered thinking line: {}", line);
             } else if !line.trim().is_empty() {
                 // Strip channel markers first
@@ -507,23 +507,8 @@ impl App {
     /// NOTE: Meta-commentary detection is NOT done here to avoid false positives on narrative text
     /// Meta-commentary is stripped only during the final cleanup pass in strip_thinking_content
     fn is_thinking_indicator(line: &str) -> bool {
-        // OpenAI/GPT-OSS thinking tags
-        if line.contains("<think>") || line.starts_with("<think") {
+        if Self::opens_thinking_block(line) {
             return true;
-        }
-
-        // GPT-OSS harmony format channel markers for analysis/thinking
-        let harmony_thinking_markers = [
-            "<|channel|>analysis",
-            "<|analysis|>",
-            "<|start|>assistant<|channel|>analysis",
-        ];
-
-        // Check for harmony format thinking markers anywhere in line
-        for marker in &harmony_thinking_markers {
-            if line.contains(marker) {
-                return true;
-            }
         }
 
         // GPT-OSS uses these emojis for chain-of-thought reasoning
@@ -542,6 +527,30 @@ impl App {
         // on legitimate narrative text containing phrases like "Let me show you" (dialogue)
         // or "We should explore" (NPC speech). Meta-commentary is only stripped in the final
         // cleanup pass via strip_meta_commentary_sentences.
+
+        false
+    }
+
+    /// Check if text opens a thinking block that lasts until an end-of-thinking marker
+    fn opens_thinking_block(line: &str) -> bool {
+        // OpenAI/GPT-OSS thinking tags
+        if line.contains("<think>") || line.starts_with("<think") {
+            return true;
+        }
+
+        // GPT-OSS harmony format channel markers for analysis/thinking
+        let harmony_thinking_markers = [
+            "<|channel|>analysis",
+            "<|analysis|>",
+            "<|start|>assistant<|channel|>analysis",
+        ];
+
+        // Check for harmony format thinking markers anywhere in line
+        for marker in &harmony_thinking_markers {
+            if line.contains(marker) {
+                return true;
+            }
+        }
 
         false
     }
@@ -759,10 +768,16 @@ impl App {
         if !self.thinking_line_buffer.is_empty() {
             let remaining = std::mem::take(&mut self.thinking_line_buffer);
             let trimmed = remaining.trim();
+            // If nothing else is shown yet, this is the whole response: leave it to the
+            // sentence-level pass below instead of dropping all of it for its first words
+            let is_whole_response = self
+                .filtered_streaming_message
+                .as_deref()
+                .is_some_and(str::is_empty);
             // Skip if it's thinking indicator OR meta-commentary
             if !trimmed.is_empty()
                 && !Self::is_thinking_indicator(trimmed)
-                && !Self::is_meta_commentary(trimmed)
+                && (is_whole_response || !Self::is_meta_commentary(trimmed))
             {
                 if let Some(ref mut filtered) = self.filtered_streaming_message {
                     if !filtered.is_empty() {
@@ -856,8 +871,15 @@ impl App {
         // Detect and remove repetitive/looping output
         result = Self::remove_repetitions(&result);
 
-        // Strip any remaining channel markers
-        Self::strip_channel_markers(&result)
+        // Strip any remaining channel markers, line by line: strip_channel_markers joins all
+        // whitespace, and paragraphs and lists need their line breaks
+        result
+            .lines()
+            .map(Self::strip_channel_markers)
+            .collect::<Vec<String>>()
+            .join("\n")
+            .trim()
+            .to_string()
     }
 
     /// Clean up degenerate punctuation patterns that indicate broken model output
@@ -897,7 +919,7 @@ impl App {
         result = result
             .split(". ")
             .filter(|sentence| {
-                let total = sentence.len();
+                let total = sentence.chars().count();
                 if total == 0 {
                     return false;
                 }
@@ -935,6 +957,15 @@ impl App {
 
         let normalized: Vec<String> = sentences.iter().map(|s| normalize(s)).collect();
 
+        // Byte offset in `content` just past a sentence, including all of its punctuation
+        let sentence_end = |index: usize| -> usize {
+            let sentence = sentences[index];
+            let end = sentence.as_ptr() as usize - content.as_ptr() as usize + sentence.len();
+            content[end..]
+                .find(|c| !matches!(c, '.' | '!' | '?'))
+                .map_or(content.len(), |len| end + len)
+        };
+
         // Find repeating patterns - look for sequences that repeat
         // Start with longer potential repeating units (more likely to be meaningful)
         // Include unit_len of 1 to catch single sentence repetition
@@ -961,8 +992,19 @@ impl App {
                 }
             }
 
+            // A short sentence said three times and followed by something else is emphasis
+            // ("Click. Click. Click. The gun is empty."), not a loop. A loop may stop in the
+            // middle of a repeat when the token limit cuts it off.
+            let rest = &normalized[i..];
+            let runs_to_end = rest.len() <= unit_len
+                && rest
+                    .iter()
+                    .zip(&first_unit)
+                    .all(|(s, u)| u.starts_with(s.as_str()));
+            let is_meaningful = first_unit.iter().map(|s| s.len()).sum::<usize>() > 20;
+
             // If we found 3+ repeats of a meaningful unit, truncate to first occurrence
-            if repeat_count >= 3 {
+            if repeat_count >= 3 && (runs_to_end || is_meaningful) {
                 tracing::warn!(
                     "Detected repetition: {} sentences repeated {} times, truncating",
                     unit_len,
@@ -970,22 +1012,7 @@ impl App {
                 );
 
                 // Reconstruct just the first unit with original punctuation
-                // Find the end of the first unit in the original content
-                let mut end_pos = 0;
-                let mut sentence_count = 0;
-                for (i, c) in content.char_indices() {
-                    if c == '.' || c == '!' || c == '?' {
-                        sentence_count += 1;
-                        if sentence_count == unit_len {
-                            end_pos = i + 1;
-                            break;
-                        }
-                    }
-                }
-
-                if end_pos > 0 && end_pos < content.len() {
-                    return content[..end_pos].trim().to_string();
-                }
+                return content[..sentence_end(unit_len - 1)].trim().to_string();
             }
         }
 
@@ -1012,14 +1039,8 @@ impl App {
                 if consecutive_dupes >= 2 {
                     tracing::warn!("Detected consecutive duplicate sentence, truncating");
                     // Find first occurrence and cut there
-                    if let Some(pos) = content.to_lowercase().find(&last_sentence) {
-                        let end_pos = content[pos..]
-                            .find(['.', '!', '?'])
-                            .map(|p| pos + p + 1)
-                            .unwrap_or(content.len());
-                        if end_pos < content.len() {
-                            return content[..end_pos].trim().to_string();
-                        }
+                    if let Some(first) = normalized.iter().position(|s| *s == last_sentence) {
+                        return content[..sentence_end(first)].trim().to_string();
                     }
                 }
 
@@ -1169,7 +1190,8 @@ impl App {
         // Keep checking for delimiters until none are found
         // Must recompute lowercase each iteration since result changes
         loop {
-            let lower_result = result.to_lowercase();
+            // ASCII lowercase keeps byte offsets valid in the original text
+            let lower_result = result.to_ascii_lowercase();
             let mut found_delimiter = false;
 
             for delimiter in &narrative_delimiters {
@@ -1200,7 +1222,7 @@ impl App {
             // e.g., "Then we might mention doors, etc The actual content..."
             // This must come BEFORE sentence boundary check because "etc" often
             // appears in the middle of what looks like one long sentence
-            if let Some(etc_pos) = trimmed.to_lowercase().find("etc ") {
+            if let Some(etc_pos) = trimmed.to_ascii_lowercase().find("etc ") {
                 let before_etc = &trimmed[..etc_pos + 4]; // Include "etc "
                 if Self::is_meta_commentary(before_etc) {
                     // Skip past "etc " and continue
@@ -2069,5 +2091,157 @@ mod tests {
         let result = App::remove_repetitions(input);
         // Should detect the pattern and truncate
         assert!(result.len() < input.len());
+    }
+
+    #[test]
+    fn test_input_handling_multibyte() {
+        let mut app = create_test_app();
+        for c in "café né".chars() {
+            app.enter_char(c);
+        }
+        assert_eq!(app.input, "café né");
+        assert_eq!(app.cursor_position, 7);
+
+        // Edit in the middle, right after the first 'é'
+        app.move_cursor_start();
+        for _ in 0..4 {
+            app.move_cursor_right();
+        }
+        app.delete_char();
+        app.enter_char('ë');
+        assert_eq!(app.input, "cafë né");
+
+        // End is the last character, not the byte length
+        app.move_cursor_end();
+        app.move_cursor_right();
+        assert_eq!(app.cursor_position, 7);
+        app.delete_char();
+        assert_eq!(app.input, "cafë n");
+
+        // Recalled history puts the cursor at the end in characters as well
+        app.add_to_history("jalapeño");
+        app.history_up();
+        assert_eq!(app.cursor_position, 8);
+    }
+
+    // ============================================================================
+    // STREAMING TESTS
+    // ============================================================================
+
+    /// Feed the tokens through the same steps as the game loop and end the stream
+    fn stream_tokens(app: &mut App, tokens: &[&str]) -> Option<String> {
+        let (tx, rx) = tokio::sync::mpsc::channel(tokens.len().max(1));
+        app.start_streaming(rx);
+        for token in tokens {
+            tx.try_send(Ok(token.to_string())).unwrap();
+        }
+        drop(tx);
+        while let Some(Ok(token)) = app.try_recv_token() {
+            app.append_streaming_token(token);
+        }
+        app.check_stream_finished()
+    }
+
+    #[test]
+    fn test_stream_emoji_thinking_ends_with_its_line() {
+        let mut app = create_test_app();
+        let tokens = ["🤔 A fight fits", " here.\n", "A raider lunges", " at you."];
+        assert_eq!(
+            stream_tokens(&mut app, &tokens).as_deref(),
+            Some("A raider lunges at you.")
+        );
+    }
+
+    #[test]
+    fn test_stream_single_paragraph_keeps_text_after_meta_sentence() {
+        let mut app = create_test_app();
+        let tokens = ["Let me think. ", "Behind the door a ghoul snarls."];
+        assert_eq!(
+            stream_tokens(&mut app, &tokens).as_deref(),
+            Some("Behind the door a ghoul snarls.")
+        );
+
+        // Nothing but meta-commentary is still filtered out
+        assert_eq!(
+            stream_tokens(&mut app, &["We should describe the environment."]),
+            None
+        );
+    }
+
+    #[test]
+    fn test_stream_text_in_same_token_as_final_marker() {
+        let mut app = create_test_app();
+        let tokens = ["<think>plan", "</think>Rad", "roaches swarm", " the hall."];
+        assert_eq!(
+            stream_tokens(&mut app, &tokens).as_deref(),
+            Some("Radroaches swarm the hall.")
+        );
+    }
+
+    #[test]
+    fn test_remove_repetitions_keeps_text_after_short_repeat() {
+        let input = "Click. Click. Click. The pistol is empty.";
+        assert_eq!(App::remove_repetitions(input), input);
+
+        // A short unit that loops until it is cut off is still a loop
+        assert_eq!(App::remove_repetitions("Run! Run! Run! Run! Ru"), "Run!");
+    }
+
+    #[test]
+    fn test_remove_repetitions_unit_with_ellipsis() {
+        let input = "You wait... nothing. You wait... nothing. You wait... nothing.";
+        assert_eq!(App::remove_repetitions(input), "You wait... nothing.");
+    }
+
+    #[test]
+    fn test_remove_repetitions_length_changing_lowercase() {
+        // 'İ' is one byte longer in lowercase, so offsets there do not fit the original
+        let input = "İpek waits. Élan the ghoul stares at you. Élan the ghoul stares at you. \
+                     Élan the ghoul stares at you.";
+        assert_eq!(
+            App::remove_repetitions(input),
+            "İpek waits. Élan the ghoul stares at you."
+        );
+    }
+
+    #[test]
+    fn test_stream_keeps_line_breaks() {
+        let mut app = create_test_app();
+        let tokens = [
+            "You see two doors:\n",
+            "- A red one\n- A blue",
+            " one\nWhich one?",
+        ];
+        assert_eq!(
+            stream_tokens(&mut app, &tokens).as_deref(),
+            Some("You see two doors:\n- A red one\n- A blue one\nWhich one?")
+        );
+    }
+
+    #[test]
+    fn test_meta_offsets_with_length_changing_lowercase() {
+        // 'İ' and 'Ⱥ' are one byte longer in lowercase, which used to shift the cut
+        let mut app = create_test_app();
+        assert_eq!(
+            stream_tokens(&mut app, &["İ, let's write:Élan nods."]).as_deref(),
+            Some("Élan nods.")
+        );
+        assert_eq!(
+            App::strip_meta_commentary_sentences("İ, let's write:Élan nods."),
+            "Élan nods."
+        );
+        let content = "Ⱥ door etc é fell.";
+        assert_eq!(App::strip_meta_commentary_sentences(content), content);
+    }
+
+    #[test]
+    fn test_clean_degenerate_punctuation_counts_characters() {
+        // Three bytes per character must not make plain text look like punctuation
+        let content = "你打开了门,里面很黑。你听见声音。";
+        assert_eq!(App::clean_degenerate_punctuation(content), content);
+        assert_eq!(
+            App::clean_degenerate_punctuation("A door opens. -- // --"),
+            "A door opens"
+        );
     }
 }

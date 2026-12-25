@@ -48,14 +48,14 @@ pub fn format_dm_narrative(content: &str, max_width: usize) -> Vec<Line<'static>
             }
             NarrativeSection::BulletList(items) => {
                 for item in items {
-                    let wrapped = wrap_text_advanced(&item, max_width.saturating_sub(7));
+                    let wrapped = wrap_text_advanced(&item, max_width.saturating_sub(6));
                     for (i, wrapped_line) in wrapped.iter().enumerate() {
                         let prefix = if i == 0 { " • " } else { "   " };
                         lines.push(Line::from(vec![
                             Span::styled("│", Style::default().fg(Color::Cyan)),
                             Span::styled(prefix, Style::default().fg(Color::Yellow)),
                             Span::styled(
-                                pad_line(wrapped_line, max_width.saturating_sub(7)),
+                                pad_line(wrapped_line, max_width.saturating_sub(6)),
                                 Style::default().fg(Color::White),
                             ),
                             Span::styled(" │", Style::default().fg(Color::Cyan)),
@@ -71,13 +71,33 @@ pub fn format_dm_narrative(content: &str, max_width: usize) -> Vec<Line<'static>
                     Span::styled("│", Style::default().fg(Color::Cyan)),
                 ]));
 
+                // Columns before the text: "💬 " (3, the emoji is 2 wide) + "Speaker: "
+                let indent_size = speaker.chars().count() + 5;
+                // Borders (3) and quotes (2) take the rest
+                let text_width = max_width.saturating_sub(indent_size + 5);
+
+                // No room for the text beside the speaker's name: wrap them together
+                if text_width < 10 {
+                    let whole = format!("{}: \"{}\"", speaker, text);
+                    for wrapped_line in wrap_text_advanced(&whole, max_width.saturating_sub(4)) {
+                        lines.push(build_bordered_line(
+                            &wrapped_line,
+                            max_width,
+                            Style::default()
+                                .fg(Color::Cyan)
+                                .add_modifier(Modifier::ITALIC),
+                        ));
+                    }
+                    continue;
+                }
+
                 // Add dialogue text with speech bubble on first line
-                let wrapped = wrap_text_advanced(&text, max_width.saturating_sub(10));
+                let wrapped = wrap_text_advanced(&text, text_width);
                 for (i, wrapped_line) in wrapped.iter().enumerate() {
+                    let padding =
+                        " ".repeat(text_width.saturating_sub(wrapped_line.chars().count()));
                     if i == 0 {
                         // First line: include speech bubble icon and speaker
-                        let speaker_prefix = format!("💬 {}: ", speaker);
-                        let prefix_len = speaker_prefix.chars().count() + 1; // +1 for opening quote
                         lines.push(Line::from(vec![
                             Span::styled("│ ", Style::default().fg(Color::Cyan)),
                             Span::styled("💬 ", Style::default()),
@@ -93,17 +113,11 @@ pub fn format_dm_narrative(content: &str, max_width: usize) -> Vec<Line<'static>
                                     .fg(Color::Cyan)
                                     .add_modifier(Modifier::ITALIC),
                             ),
-                            Span::styled(
-                                " ".repeat(
-                                    max_width.saturating_sub(wrapped_line.len() + prefix_len + 3),
-                                ),
-                                Style::default(),
-                            ),
+                            Span::styled(padding, Style::default()),
                             Span::styled("│", Style::default().fg(Color::Cyan)),
                         ]));
                     } else {
                         // Subsequent lines: indent to align with first line's text
-                        let indent_size = speaker.chars().count() + 5; // Align with text after "💬 Speaker: "
                         let indent = " ".repeat(indent_size);
                         lines.push(Line::from(vec![
                             Span::styled("│ ", Style::default().fg(Color::Cyan)),
@@ -114,12 +128,7 @@ pub fn format_dm_narrative(content: &str, max_width: usize) -> Vec<Line<'static>
                                     .fg(Color::Cyan)
                                     .add_modifier(Modifier::ITALIC),
                             ),
-                            Span::styled(
-                                " ".repeat(
-                                    max_width.saturating_sub(wrapped_line.len() + indent_size + 4),
-                                ),
-                                Style::default(),
-                            ),
+                            Span::styled(padding, Style::default()),
                             Span::styled("│", Style::default().fg(Color::Cyan)),
                         ]));
                     }
@@ -208,7 +217,9 @@ fn parse_narrative_content(content: &str) -> Vec<NarrativeSection> {
             || line.starts_with("* ")
             || (line.len() > 2
                 && line.chars().next().unwrap().is_numeric()
-                && line.chars().nth(1) == Some('.'))
+                && line.chars().nth(1) == Some('.')
+                // "1. First" or "1.First", but not "3.5 caps"
+                && !line.chars().nth(2).is_some_and(|c| c.is_numeric()))
         {
             let bullet_text = if let Some(text) = line.strip_prefix("• ") {
                 text.trim().to_string()
@@ -237,6 +248,15 @@ fn parse_narrative_content(content: &str) -> Vec<NarrativeSection> {
             // Extract dialogue
             if let Some(dialogue) = extract_dialogue(line) {
                 sections.push(dialogue);
+                // Narration after the closing quote gets its own line
+                let rest = text_after_quote(line);
+                if has_words(rest) {
+                    sections.push(if is_mechanic_text(rest) {
+                        NarrativeSection::Mechanic(rest.to_string())
+                    } else {
+                        NarrativeSection::Text(rest.to_string())
+                    });
+                }
                 i += 1;
                 continue;
             }
@@ -295,10 +315,26 @@ fn extract_dialogue(line: &str) -> Option<NarrativeSection> {
                 return None;
             }
 
+            // Without a "Speaker:" label, a line that goes on after the quote
+            // ("Hi," she says. "Come in.") is narration: keep it in one piece
+            if !before_quote.ends_with(':') && has_words(text_after_quote(line)) {
+                return None;
+            }
+
             return Some(NarrativeSection::Dialogue(speaker, dialogue_text));
         }
     }
     None
+}
+
+/// Get whatever follows the first quoted part of a line
+fn text_after_quote(line: &str) -> &str {
+    line.splitn(3, '"').nth(2).unwrap_or("").trim()
+}
+
+/// Check if text holds more than punctuation
+fn has_words(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
 }
 
 /// Extract speaker and text from "Speaker: text" pattern
@@ -567,6 +603,36 @@ mod tests {
     }
 
     #[test]
+    fn test_text_after_dialogue_is_kept() {
+        // Narration around quotes stays whole
+        let line = "\"Hello there,\" she says. \"Follow me.\"";
+        let sections = parse_narrative_content(line);
+        assert_eq!(sections.len(), 1);
+        match &sections[0] {
+            NarrativeSection::Text(text) => assert_eq!(text, line),
+            _ => panic!("Expected text section"),
+        }
+
+        // A labelled speaker is still dialogue, followed by the rest of the line
+        let sections = parse_narrative_content("Guard: \"Halt right there!\" He raises his rifle.");
+        assert_eq!(sections.len(), 2);
+        match &sections[0] {
+            NarrativeSection::Dialogue(speaker, text) => {
+                assert_eq!(speaker, "Guard");
+                assert_eq!(text, "Halt right there!");
+            }
+            _ => panic!("Expected dialogue section"),
+        }
+        match &sections[1] {
+            NarrativeSection::Text(text) => assert_eq!(text, "He raises his rifle."),
+            _ => panic!("Expected text section"),
+        }
+
+        // Closing punctuation alone does not count as text
+        assert_eq!(parse_narrative_content("Guard: \"Halt there\".").len(), 1);
+    }
+
+    #[test]
     fn test_extract_speaker_text_basic() {
         let line = "Captain: The enemy approaches from the east";
         let result = extract_speaker_text(line);
@@ -692,6 +758,19 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_narrative_content_decimal_is_not_a_list() {
+        let sections = parse_narrative_content("2.5 meters of rubble block the door");
+
+        assert_eq!(sections.len(), 1);
+        match &sections[0] {
+            NarrativeSection::Text(text) => {
+                assert_eq!(text, "2.5 meters of rubble block the door")
+            }
+            _ => panic!("Expected text section"),
+        }
+    }
+
+    #[test]
     fn test_parse_narrative_content_dialogue() {
         let content = "Guard: \"Who goes there?\"";
         let sections = parse_narrative_content(content);
@@ -804,6 +883,33 @@ mod tests {
                 .iter()
                 .any(|span| span.content.contains("Guard") || span.content.contains("Stop"))
         }));
+    }
+
+    #[test]
+    fn test_format_dm_narrative_lines_fill_the_box() {
+        let speech = "Welcome to Megaton, stranger. Don’t touch the bomb, \
+                      and keep your weapon holstered while you’re here";
+        let content = format!(
+            "Plain text\n\n- A bullet that is long enough to wrap in a small box\n\
+             Sheriff Lucas Simms: {}\nMake a Speech check",
+            speech
+        );
+
+        for width in 20..120 {
+            let lines = format_dm_narrative(&content, width);
+            for line in &lines {
+                assert_eq!(line.width(), width, "at width {}: {:?}", width, line);
+            }
+
+            // Nothing may be cut off
+            let shown: String = lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .map(|span| span.content.replace(|c: char| !c.is_alphanumeric(), ""))
+                .collect();
+            let expected = speech.replace(|c: char| !c.is_alphanumeric(), "");
+            assert!(shown.contains(&expected), "at width {}", width);
+        }
     }
 
     #[test]
