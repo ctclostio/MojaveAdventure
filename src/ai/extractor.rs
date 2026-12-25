@@ -218,7 +218,8 @@ Output JSON:"#,
     pub async fn test_connection(&self) -> Result<()> {
         let url = format!("{}/health", self.server_url);
 
-        self.client
+        let response = self
+            .client
             .get(&url)
             .timeout(Duration::from_secs(10))
             .send()
@@ -229,6 +230,15 @@ Output JSON:"#,
                     self.server_url
                 )
             })?;
+
+        // llama-server answers 503 while the model is still loading
+        if !response.status().is_success() {
+            return Err(anyhow!(
+                "Extraction AI at {} is not ready: {}",
+                self.server_url,
+                response.status()
+            ));
+        }
 
         Ok(())
     }
@@ -1073,5 +1083,33 @@ mod tests {
         assert!(summary.contains("2 location(s)"));
         assert!(summary.contains("3 NPC(s)"));
         assert!(summary.contains("1 event(s)"));
+    }
+
+    #[tokio::test]
+    async fn test_connection_reports_server_still_loading() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = BufReader::new(socket.try_clone().unwrap());
+            for line in request.lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(
+                socket,
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+
+        let extractor = ExtractionAI::new(format!("http://{}", address));
+        let error = extractor.test_connection().await.unwrap_err();
+
+        server.join().unwrap();
+        assert!(error.to_string().contains("not ready"));
     }
 }
