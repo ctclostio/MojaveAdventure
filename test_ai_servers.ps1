@@ -1,4 +1,4 @@
-# Test script to check if AI servers are running and responding
+﻿# Test script to check if AI servers are running and responding
 
 Write-Host "Testing AI Server Connections..." -ForegroundColor Cyan
 Write-Host ""

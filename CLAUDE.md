@@ -35,18 +35,19 @@ src/
 │   ├── mod.rs           # GameState central struct
 │   ├── character.rs     # SPECIAL stats, skills, inventory
 │   ├── combat.rs        # Turn-based combat, Enemy types
-│   ├── items.rs         # Item system (weapons, armor, consumables)
+│   ├── items/           # Item system (weapons, armor, consumables, database)
 │   ├── worldbook.rs     # Persistent world knowledge
 │   ├── conversation.rs  # AI conversation context (new)
 │   ├── story_manager.rs # Legacy context (backward compat)
 │   ├── rolls.rs         # Dice mechanics, skill checks
-│   ├── handlers.rs      # Main command processing
+│   ├── handlers.rs      # Re-exports for main.rs
+│   ├── tui_game_loop.rs # Main loop, command processing, combat turns
 │   ├── persistence.rs   # Save/load with security checks
 │   └── ...
 ├── ai/                  # AI integration
 │   ├── mod.rs           # AIDungeonMaster, llama.cpp client
-│   ├── extractor.rs     # Parse AI responses for commands
-│   ├── cache.rs         # Moka response caching
+│   ├── extractor.rs     # Extract locations, NPCs, events from narrative
+│   ├── cache.rs         # Moka caches (token counts, worldbook context)
 │   └── server_manager.rs # Auto-start llama.cpp servers
 └── tui/                 # Terminal UI (Ratatui)
     ├── mod.rs           # Terminal init/restore
@@ -89,7 +90,7 @@ pub struct Enemy {
 }
 ```
 
-### Item (`src/game/items.rs`)
+### Item (`src/game/items/types.rs`)
 ```rust
 pub struct Item {
     pub id: SmartString,
@@ -168,7 +169,7 @@ fn snapshot_enemy_new_type() {
 
 ## Adding New Items
 
-Location: `src/game/items.rs`
+Location: `src/game/items/database.rs`
 
 ### Weapons
 ```rust
@@ -213,14 +214,14 @@ Item::new_consumable(
 1. **Narrative AI** (port 8080): Large model for storytelling (Cydonia 24B)
 2. **Extraction AI** (port 8081): Small model for parsing (Hermes-2-Pro 8B)
 
-### AI Response Commands
-The extraction AI parses narrative for structured commands:
-- `[COMBAT: enemy_type, level]` - Trigger combat
-- `[ITEM: item_name]` - Grant item
-- `[LOCATION: location_name]` - Update location
+### Using AI Responses
+- The extraction AI returns JSON with `locations`, `npcs` and `events`, which are added to
+  the worldbook (`src/ai/extractor.rs`). It cannot start combat or grant items.
+- A skill check in the narrative ("This requires a Lockpick check (DC 18)") is found by
+  `parse_natural_roll_request` in `src/game/rolls.rs` and rolled automatically.
 
 ### Prompt Templates
-Located in AI module, use Tera templating. Context includes:
+Located in `templates/`, use Tera templating. Context includes:
 - Character stats (SPECIAL, skills, HP, AP)
 - Combat state (enemies, round)
 - Conversation history (last 10 turns)
@@ -268,7 +269,7 @@ run.bat         # Windows
 ### Debugging AI
 ```bash
 # Test AI server connectivity
-./scripts/test_ai_servers.ps1
+./test_ai_servers.ps1
 
 # Check debug logs
 cat fallout-dnd-debug.log
