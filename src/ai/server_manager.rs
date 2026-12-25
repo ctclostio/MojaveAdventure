@@ -17,7 +17,7 @@ pub struct ServerConfig {
     pub executable: PathBuf,
     /// Path to the model file
     pub model_path: PathBuf,
-    /// Port number to run on
+    /// Port number to run on if `url` does not name one
     pub port: u16,
     /// Context size for the model
     pub ctx_size: usize,
@@ -50,6 +50,16 @@ pub struct ServerConfig {
     pub cache_type_v: String,
 }
 
+impl ServerConfig {
+    /// Port the game will talk to: the one in `url`, so that both sides agree
+    fn listen_port(&self) -> u16 {
+        reqwest::Url::parse(&self.url)
+            .ok()
+            .and_then(|url| url.port())
+            .unwrap_or(self.port)
+    }
+}
+
 /// Manages AI server processes
 pub struct ServerManager {
     narrative_config: Option<ServerConfig>,
@@ -77,7 +87,10 @@ impl ServerManager {
         // Start narrative server if configured
         if let Some(config) = &self.narrative_config {
             if !self.is_server_running(&config.url).await {
-                tracing::info!("Starting narrative AI server on port {}", config.port);
+                tracing::info!(
+                    "Starting narrative AI server on port {}",
+                    config.listen_port()
+                );
                 self.narrative_process = Some(self.start_server(config)?);
             } else {
                 tracing::info!("Narrative AI server already running at {}", config.url);
@@ -87,7 +100,10 @@ impl ServerManager {
         // Start extraction server if configured
         if let Some(config) = &self.extraction_config {
             if !self.is_server_running(&config.url).await {
-                tracing::info!("Starting extraction AI server on port {}", config.port);
+                tracing::info!(
+                    "Starting extraction AI server on port {}",
+                    config.listen_port()
+                );
                 self.extraction_process = Some(self.start_server(config)?);
             } else {
                 tracing::info!("Extraction AI server already running at {}", config.url);
@@ -133,7 +149,7 @@ impl ServerManager {
         let log_dir = current_dir.join("llama-cpp");
         std::fs::create_dir_all(&log_dir).ok();
 
-        let log_file_name = format!("server-{}.log", config.port);
+        let log_file_name = format!("server-{}.log", config.listen_port());
         let log_path = log_dir.join(log_file_name);
 
         let log_file = std::fs::OpenOptions::new()
@@ -147,7 +163,7 @@ impl ServerManager {
         cmd.arg("-m")
             .arg(&model_path)
             .arg("--port")
-            .arg(config.port.to_string())
+            .arg(config.listen_port().to_string())
             .arg("-c")
             .arg(config.ctx_size.to_string())
             .arg("--threads")
@@ -332,5 +348,39 @@ impl ServerManager {
 impl Drop for ServerManager {
     fn drop(&mut self) {
         self.stop_servers();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(url: &str) -> ServerConfig {
+        ServerConfig {
+            executable: PathBuf::from("llama-server"),
+            model_path: PathBuf::from("model.gguf"),
+            port: 8080,
+            ctx_size: 8192,
+            threads: 8,
+            gpu_layers: 99,
+            url: url.to_string(),
+            name: "Test AI".to_string(),
+            flash_attention: true,
+            continuous_batching: true,
+            no_kv_offload: false,
+            mmap: true,
+            mlock: false,
+            batch_size: 2048,
+            ubatch_size: 512,
+            cache_type_k: "q8_0".to_string(),
+            cache_type_v: "q8_0".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_listen_port_follows_url() {
+        assert_eq!(test_config("http://localhost:9090").listen_port(), 9090);
+        assert_eq!(test_config("http://localhost").listen_port(), 8080);
+        assert_eq!(test_config("not a url").listen_port(), 8080);
     }
 }
