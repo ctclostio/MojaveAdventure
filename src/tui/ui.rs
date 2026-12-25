@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Gauge, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, Gauge, List, ListItem, ListState, Paragraph},
     Frame,
 };
 
@@ -727,8 +727,9 @@ fn render_equipment_menu(f: &mut Frame, app: &App, area: Rect) {
             })
             .collect();
 
-        let list = List::new(items);
-        f.render_widget(list, list_inner);
+        // Scroll far enough to keep the selection in view
+        let mut state = ListState::default().with_selected(Some(selected_index));
+        f.render_stateful_widget(List::new(items), list_inner, &mut state);
 
         // Right panel: Details and comparison
         let details_block = Block::default()
@@ -1643,5 +1644,39 @@ mod tests {
         assert_eq!(log_lines_below(50, 20, 4, 3), 30);
         assert_eq!(log_lines_below(51, 20, 4, 3), 31);
         assert_eq!(log_lines_below(50, 20, 0, 0), 0);
+    }
+
+    #[test]
+    fn test_lists_keep_the_selection_in_view() {
+        use crate::tui::worldbook_browser::WorldbookTab;
+
+        let mut app = test_app();
+        let weapon = app.game_state.character.inventory[0].clone();
+        for i in 0..40 {
+            let mut item = weapon.clone();
+            item.id = format!("copy_{}", i).into();
+            app.game_state.character.inventory.push(item);
+        }
+        app.view_mode = ViewMode::Equipment;
+        app.equipment_selected_index = 35;
+        assert!(draw(&app, 120, 30).contains("► "));
+
+        app.view_mode = ViewMode::Worldbook;
+        app.worldbook_browser.focus_list();
+        app.worldbook_browser.active_tab = WorldbookTab::Events;
+        app.worldbook_browser.selected_index = 35;
+        for i in 0..40 {
+            app.game_state
+                .worldbook
+                .events
+                .push(crate::game::worldbook::WorldEvent {
+                    timestamp: "".into(),
+                    location: None,
+                    event_type: "discovery".into(),
+                    description: format!("Event {}", i).into(),
+                    entities: vec![],
+                });
+        }
+        assert!(draw(&app, 120, 30).contains("► "));
     }
 }

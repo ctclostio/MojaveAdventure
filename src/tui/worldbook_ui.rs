@@ -4,7 +4,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph},
     Frame,
 };
 
@@ -142,6 +142,7 @@ fn render_locations_list(f: &mut Frame, app: &App, area: Rect) {
 
     let locations = browser.get_sorted_locations(worldbook);
     let mut items = vec![];
+    let mut selected_row = 0; // Expanded locations add rows, so this is not the index
 
     for (i, (_id, location)) in locations.iter().enumerate() {
         let is_selected = i == browser.selected_index;
@@ -184,6 +185,9 @@ fn render_locations_list(f: &mut Frame, app: &App, area: Rect) {
             visit_status
         );
 
+        if is_selected {
+            selected_row = items.len();
+        }
         items.push(ListItem::new(line).style(style));
 
         // Show children if expanded
@@ -198,8 +202,9 @@ fn render_locations_list(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
-    let list = List::new(items);
-    f.render_widget(list, inner_area);
+    // Scroll far enough to keep the selection in view
+    let mut state = ListState::default().with_selected(Some(selected_row));
+    f.render_stateful_widget(List::new(items), inner_area, &mut state);
 }
 
 /// Render location detail
@@ -388,8 +393,9 @@ fn render_npcs_list(f: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
 
-    let list = List::new(items);
-    f.render_widget(list, inner_area);
+    // Scroll far enough to keep the selection in view
+    let mut state = ListState::default().with_selected(Some(browser.selected_index));
+    f.render_stateful_widget(List::new(items), inner_area, &mut state);
 }
 
 /// Render NPC detail
@@ -568,8 +574,9 @@ fn render_events_list(f: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
 
-    let list = List::new(items);
-    f.render_widget(list, inner_area);
+    // Scroll far enough to keep the selection in view
+    let mut state = ListState::default().with_selected(Some(browser.selected_index));
+    f.render_stateful_widget(List::new(items), inner_area, &mut state);
 }
 
 /// Render event detail
