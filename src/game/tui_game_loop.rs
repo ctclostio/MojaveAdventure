@@ -552,19 +552,7 @@ async fn handle_player_input(
                 app.add_error_message("Usage: use <item_id> (e.g., 'use stimpak')".to_string());
                 return Ok(());
             }
-            match app.game_state.character.use_consumable(item_id) {
-                Ok(message) => {
-                    app.add_system_message(format!("✓ {}", message));
-                    // Trigger HP animation if healing item
-                    if item_id.contains("stimpak") || item_id.contains("radaway") {
-                        app.animation_manager.start_health_drain(
-                            app.game_state.character.current_hp - 25,
-                            app.game_state.character.current_hp,
-                        );
-                    }
-                }
-                Err(e) => app.add_error_message(e),
-            }
+            use_item(app, item_id);
             return Ok(());
         }
         "help" => {
@@ -640,6 +628,20 @@ fn request_ai_reply(app: &mut App, ai_dm: &AIDungeonMaster, prompt: String) {
 
     app.waiting_for_ai = true;
     app.start_streaming(rx);
+}
+
+/// Use a consumable and animate the HP bar from the old value to the new one
+fn use_item(app: &mut App, item_id: &str) {
+    let old_hp = app.game_state.character.current_hp;
+    match app.game_state.character.use_consumable(item_id) {
+        Ok(message) => {
+            app.add_system_message(format!("✓ {}", message));
+            // Starts nothing when the item left HP unchanged (RadAway)
+            app.animation_manager
+                .start_health_drain(old_hp, app.game_state.character.current_hp);
+        }
+        Err(e) => app.add_error_message(e),
+    }
 }
 
 fn handle_combat_command(app: &mut App, input: &str) -> Option<anyhow::Result<()>> {
@@ -1251,5 +1253,29 @@ mod loop_tests {
             .map(|turn| turn.format())
             .collect();
         assert_eq!(turns, ["Player: look around", "DM: Rust and dust."]);
+    }
+
+    #[test]
+    fn test_use_stimpak_animates_from_previous_hp() {
+        // 18 max HP: less than the 25 HP the animation used to subtract
+        let mut app = test_app();
+        app.game_state.character.current_hp = 10;
+
+        use_item(&mut app, "stimpak");
+
+        assert_eq!(app.game_state.character.current_hp, 18);
+        let shown = app.animation_manager.get_animated_hp(18).unwrap();
+        // A value outside 0..=max HP makes the HP gauge panic
+        assert!((10..=18).contains(&shown), "HP bar showed {}", shown);
+    }
+
+    #[test]
+    fn test_use_radaway_does_not_animate_hp() {
+        let mut app = test_app();
+
+        use_item(&mut app, "radaway");
+
+        assert_eq!(app.game_state.character.current_hp, 18);
+        assert!(app.animation_manager.get_animated_hp(18).is_none());
     }
 }
