@@ -633,8 +633,12 @@ fn handle_combat_command(app: &mut App, input: &str) -> Option<anyhow::Result<()
         // Parse target number
         let parts: Vec<&str> = input.split_whitespace().collect();
         if parts.len() >= 2 {
-            if let Ok(target) = parts[1].parse::<usize>() {
-                let target_idx = target.saturating_sub(1); // Convert to 0-based index
+            // Convert to 0-based index
+            let target_idx = parts[1]
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1));
+            if let Some(target_idx) = target_idx {
                 if target_idx < app.game_state.combat.enemies.len() {
                     let enemy = &app.game_state.combat.enemies[target_idx];
 
@@ -1172,5 +1176,18 @@ mod loop_tests {
         assert_eq!(reply.as_deref(), Some("Rust and dust everywhere."));
         assert!(!app.waiting_for_ai);
         assert!(log_contains(&app, "Rust and dust everywhere."));
+    }
+
+    #[test]
+    fn test_attack_zero_is_an_invalid_target() {
+        let mut app = test_app();
+        app.game_state
+            .combat
+            .start_combat(vec![Enemy::super_mutant(1)]);
+
+        let _ = handle_combat_command(&mut app, "attack 0");
+
+        assert!(log_contains(&app, "Invalid target"));
+        assert_eq!(app.game_state.combat.round, 1); // no turn was taken
     }
 }
