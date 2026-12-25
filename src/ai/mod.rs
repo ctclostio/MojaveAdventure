@@ -510,7 +510,8 @@ impl AIDungeonMaster {
     pub async fn test_connection(&self) -> Result<()> {
         let url = format!("{}/health", self.config.server_url);
 
-        self.client
+        let response = self
+            .client
             .get(&url)
             .timeout(Duration::from_secs(10))
             .send()
@@ -521,6 +522,16 @@ impl AIDungeonMaster {
                     self.config.server_url
                 ))
             })?;
+
+        // llama-server answers 503 while the model is still loading
+        if !response.status().is_success() {
+            return Err(GameError::AIConnectionError(format!(
+                "llama.cpp at {} is not ready: {}",
+                self.config.server_url,
+                response.status()
+            ))
+            .into());
+        }
 
         Ok(())
     }
@@ -605,5 +616,37 @@ mod tests {
         let prompt = dm.build_prompt(&game, "I wait").await;
 
         assert!(prompt.contains("first words"));
+    }
+
+    #[tokio::test]
+    async fn test_connection_reports_server_still_loading() {
+        use std::io::{BufRead, BufReader, Write};
+
+        for (status, ready) in [("503 Service Unavailable", false), ("200 OK", true)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = BufReader::new(socket.try_clone().unwrap());
+                for line in request.lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    status
+                )
+                .unwrap();
+            });
+
+            let mut config = crate::config::Config::default().llama;
+            config.server_url = format!("http://{}", address);
+            let result = AIDungeonMaster::new(config).test_connection().await;
+
+            server.join().unwrap();
+            assert_eq!(result.is_ok(), ready, "{}", status);
+        }
     }
 }
