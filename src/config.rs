@@ -44,7 +44,7 @@ fn default_continuous_batching() -> bool {
 }
 
 fn default_no_kv_offload() -> bool {
-    true // Keep KV cache in VRAM for faster inference (uses more VRAM)
+    false // Keep KV cache in VRAM for faster inference (uses more VRAM)
 }
 
 fn default_mmap() -> bool {
@@ -130,7 +130,7 @@ pub struct LlamaConfig {
     #[garde(skip)]
     #[serde(default = "default_continuous_batching")]
     pub continuous_batching: bool,
-    /// Keep KV cache in VRAM for faster inference (uses more VRAM)
+    /// Keep the KV cache in system RAM instead of VRAM (slower, but uses less VRAM)
     #[garde(skip)]
     #[serde(default = "default_no_kv_offload")]
     pub no_kv_offload: bool,
@@ -270,7 +270,7 @@ impl Default for Config {
                 // ===== SPEED OPTIMIZATIONS =====
                 flash_attention: true, // Flash Attention for faster inference
                 continuous_batching: true, // Continuous batching for throughput
-                no_kv_offload: true,   // Keep KV cache in VRAM (faster)
+                no_kv_offload: false,  // Keep KV cache in VRAM (faster)
                 mmap: true,            // Memory-map for faster loading
                 mlock: false,          // Don't lock in RAM by default
                 batch_size: 2048,      // Large batch for fast prompt processing
@@ -359,5 +359,12 @@ mod tests {
         let mut config = get_valid_config();
         config.game.starting_caps = 1_000_000;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn test_default_keeps_kv_cache_in_vram() {
+        // llama.cpp's --no-kv-offload moves the KV cache out of VRAM
+        assert!(!Config::default().llama.no_kv_offload);
+        assert!(!default_no_kv_offload());
     }
 }

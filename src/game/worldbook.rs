@@ -234,6 +234,15 @@ impl Worldbook {
     pub fn add_location(&mut self, mut location: Location) {
         // Ensure cache is populated
         location.name_lowercase = location.name.to_lowercase().into();
+        // List the NPCs already known to be here
+        let mut npcs: Vec<SmartString> = self
+            .get_npcs_at_location(&location.id)
+            .into_iter()
+            .map(|npc| npc.id.clone())
+            .filter(|id| !location.npcs_present.contains(id))
+            .collect();
+        npcs.sort();
+        location.npcs_present.extend(npcs);
         self.locations.insert(location.id.clone(), location);
     }
 
@@ -241,6 +250,26 @@ impl Worldbook {
     pub fn add_npc(&mut self, mut npc: NPC) {
         // Ensure cache is populated
         npc.name_lowercase = npc.name.to_lowercase().into();
+        // Keep the locations' NPC lists in step with where the NPC is
+        if let Some(old_id) = self
+            .npcs
+            .get(&npc.id)
+            .and_then(|old| old.current_location.as_ref())
+            .filter(|old_id| Some(*old_id) != npc.current_location.as_ref())
+        {
+            if let Some(location) = self.locations.get_mut(old_id) {
+                location.npcs_present.retain(|id| *id != npc.id);
+            }
+        }
+        if let Some(location) = npc
+            .current_location
+            .as_ref()
+            .and_then(|id| self.locations.get_mut(id))
+        {
+            if !location.npcs_present.contains(&npc.id) {
+                location.npcs_present.push(npc.id.clone());
+            }
+        }
         self.npcs.insert(npc.id.clone(), npc);
     }
 
@@ -485,5 +514,64 @@ mod tests {
 
         let npcs = wb.get_npcs_at_location("megaton");
         assert_eq!(npcs.len(), 2);
+    }
+
+    fn location(id: &str) -> Location {
+        Location {
+            id: id.into(),
+            name: id.into(),
+            name_lowercase: SmartString::new(),
+            description: SmartString::new(),
+            location_type: SmartString::from("settlement"),
+            npcs_present: vec![],
+            atmosphere: None,
+            first_visited: None,
+            last_visited: None,
+            visit_count: 0,
+            notes: vec![],
+            state: HashMap::new(),
+        }
+    }
+
+    fn npc_at(id: &str, location_id: &str) -> NPC {
+        NPC {
+            id: id.into(),
+            name: id.into(),
+            name_lowercase: SmartString::new(),
+            role: SmartString::from("trader"),
+            personality: vec![],
+            current_location: Some(location_id.into()),
+            disposition: 0,
+            knowledge: vec![],
+            notes: SmartString::new(),
+            alive: true,
+        }
+    }
+
+    #[test]
+    fn test_add_npc_lists_npc_at_its_location() {
+        let mut wb = Worldbook::new();
+        wb.add_location(location("megaton"));
+        wb.add_location(location("rivet_city"));
+
+        wb.add_npc(npc_at("marcus", "megaton"));
+        wb.add_npc(npc_at("marcus", "megaton")); // No duplicate
+        assert_eq!(wb.locations["megaton"].npcs_present, ["marcus"]);
+
+        // Moving takes the NPC off the old location's list
+        wb.add_npc(npc_at("marcus", "rivet_city"));
+        assert!(wb.locations["megaton"].npcs_present.is_empty());
+        assert_eq!(wb.locations["rivet_city"].npcs_present, ["marcus"]);
+    }
+
+    #[test]
+    fn test_add_location_lists_npcs_already_known_there() {
+        let mut wb = Worldbook::new();
+        wb.add_npc(npc_at("simms", "megaton"));
+        wb.add_npc(npc_at("marcus", "megaton"));
+        wb.add_npc(npc_at("li", "rivet_city"));
+
+        wb.add_location(location("megaton"));
+        assert_eq!(wb.locations["megaton"].npcs_present, ["marcus", "simms"]);
     }
 }
