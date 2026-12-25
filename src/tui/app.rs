@@ -1408,6 +1408,11 @@ impl App {
             return false;
         }
 
+        // Keep the last autosave from before the player died
+        if !self.game_state.character.is_alive() {
+            return false;
+        }
+
         let current_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -1640,6 +1645,16 @@ mod tests {
             app.scroll_up();
         }
         assert_eq!(app.scroll_offset, 21);
+    }
+
+    #[test]
+    fn test_no_autosave_after_death() {
+        let mut app = create_test_app();
+        app.last_autosave_time = 0; // long overdue
+        app.game_state.character.current_hp = 0;
+
+        assert!(!app.check_and_perform_autosave(5));
+        assert_eq!(app.message_log.len(), 2); // only the welcome messages
     }
 
     #[test]
