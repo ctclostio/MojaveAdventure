@@ -11,6 +11,7 @@
 use fallout_dnd::game::{
     character::{Character, Special},
     combat::Enemy,
+    conversation::Speaker,
     items::{ConsumableEffect, Item, ItemType},
     worldbook::{Location, NPC},
     GameState,
@@ -682,8 +683,13 @@ fn test_game_state_story_migration() {
     // Migrate to new conversation system
     game_state.migrate_story_to_conversation();
 
-    // Should have conversation data after migration
-    assert!(!game_state.conversation.is_empty() || game_state.story.len() == 2);
+    // Each prefixed entry becomes a turn of its speaker
+    let turns = game_state.conversation.get_recent_turns(10);
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].speaker, Speaker::Player);
+    assert_eq!(turns[0].message, "I explore");
+    assert_eq!(turns[1].speaker, Speaker::DM);
+    assert_eq!(turns[1].message, "You find ruins");
 }
 
 // ============================================================================

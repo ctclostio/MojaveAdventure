@@ -10,23 +10,14 @@ use fallout_dnd::game::worldbook::Location;
 
 #[test]
 fn snapshot_ai_extraction_prompt() {
-    use fallout_dnd::ai::extractor::ExtractionAI;
+    // Not one of the examples in the template, so it can only come from the argument
+    let narrative =
+        "You reach Goodsprings, a quiet farming town. Doc Mitchell, a kind doctor, patches you up.";
 
-    let _extractor = ExtractionAI::new("http://localhost:8081".into());
-    let narrative = "You arrive at Megaton, a settlement built around an unexploded atomic bomb. Sheriff Lucas Simms, a stern lawman, greets you warily.";
+    let prompt = fallout_dnd::templates::render_extractor_prompt(narrative).unwrap();
 
-    // We can't directly call build_extraction_prompt since it's private,
-    // but we can snapshot the expected format
-    let expected_prompt_contains = vec![
-        "extract all NPCs, locations, and events",
-        "Megaton",
-        "Sheriff Lucas Simms",
-    ];
-
-    // This is a sanity check that the narrative would be included
-    for phrase in expected_prompt_contains {
-        assert!(narrative.contains(phrase) || phrase.contains("extract"));
-    }
+    assert!(prompt.contains("Extract all NPCs, locations, and events"));
+    assert!(prompt.contains(narrative));
 }
 
 #[test]

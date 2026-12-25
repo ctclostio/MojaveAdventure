@@ -49,9 +49,7 @@ fn test_path_traversal_prevention() {
 
     for path in dangerous_paths {
         let result = persistence::save_to_file(&game_state, path);
-        // Should either fail or be sanitized - we just want to ensure no crash
-        // The actual behavior depends on the implementation
-        let _ = result;
+        assert!(result.is_err(), "Should reject save name: {}", path);
     }
 }
 
@@ -106,9 +104,9 @@ fn test_worldbook_file_io_errors() {
     use std::path::Path;
 
     // Test loading from nonexistent file
-    let result = Worldbook::load_from_file(Path::new("nonexistent_worldbook.json"));
-    // Should either return empty worldbook or error
-    let _ = result;
+    // A missing file gives an empty worldbook
+    let loaded = Worldbook::load_from_file(Path::new("nonexistent_worldbook.json")).unwrap();
+    assert!(loaded.locations.is_empty());
 
     // Test saving to invalid path
     let worldbook = Worldbook::new();

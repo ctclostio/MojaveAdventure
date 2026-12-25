@@ -44,14 +44,11 @@ fn test_loading_spinner_cycling() {
 
     let mut spinner = LoadingSpinner::new();
 
-    // Get all frames and ensure they cycle
-    let mut frames = Vec::new();
-    for _ in 0..10 {
-        frames.push(spinner.next_frame());
-    }
+    let first = spinner.next_frame();
+    assert_ne!(spinner.next_frame(), first, "Spinner should move");
 
-    // Should have cycled through frames
-    assert!(frames[0] == frames[4] || frames.iter().all(|f| !f.is_empty()));
+    // Should come back to the first frame within one cycle
+    assert!((0..20).any(|_| spinner.next_frame() == first));
 }
 
 #[test]
