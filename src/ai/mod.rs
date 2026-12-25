@@ -95,6 +95,30 @@ struct LlamaErrorResponse {
     error: Option<String>,
 }
 
+/// Splits a server-sent event byte stream into the payloads of its `data:` lines
+///
+/// Network chunks can end anywhere, including inside a multi-byte character, so
+/// bytes are kept until their line is complete and only then decoded.
+#[derive(Default)]
+struct SseDecoder {
+    buffer: Vec<u8>,
+}
+
+impl SseDecoder {
+    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.buffer.extend_from_slice(bytes);
+
+        let mut payloads = Vec::new();
+        while let Some(line_end) = self.buffer.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buffer.drain(..=line_end).collect();
+            if let Some(data) = String::from_utf8_lossy(&line).strip_prefix("data: ") {
+                payloads.push(data.trim_end().to_string());
+            }
+        }
+        payloads
+    }
+}
+
 #[derive(Clone)]
 pub struct AIDungeonMaster {
     config: LlamaConfig,
@@ -181,57 +205,41 @@ impl AIDungeonMaster {
             let mut stream = response.bytes_stream();
             use futures_util::StreamExt;
 
-            let mut buffer = String::new();
+            let mut decoder = SseDecoder::default();
 
             while let Some(chunk_result) = stream.next().await {
                 match chunk_result {
                     Ok(bytes) => {
-                        // Append new bytes to buffer
-                        if let Ok(text) = std::str::from_utf8(&bytes) {
-                            buffer.push_str(text);
-
-                            // Process complete SSE events (data: {...}\n\n)
-                            while let Some(event_end) = buffer.find("\n\n") {
-                                let event = buffer[..event_end].to_string();
-                                buffer = buffer[event_end + 2..].to_string();
-
-                                // Parse SSE data line
-                                for line in event.lines() {
-                                    if let Some(data) = line.strip_prefix("data: ") {
-                                        // Parse the JSON chunk
-                                        match serde_json::from_str::<LlamaStreamChunk>(data) {
-                                            Ok(chunk) => {
-                                                if !chunk.content.is_empty()
-                                                    && tx.send(Ok(chunk.content)).await.is_err()
-                                                {
-                                                    tracing::debug!(
-                                                        "Receiver dropped, stopping stream"
-                                                    );
-                                                    return;
-                                                }
-                                                if chunk.stop {
-                                                    tracing::debug!("Stream completed (stop=true)");
-                                                    return;
-                                                }
-                                            }
-                                            Err(e) => {
-                                                // Try parsing as error response
-                                                if let Ok(err_response) =
-                                                    serde_json::from_str::<LlamaErrorResponse>(data)
-                                                {
-                                                    if let Some(error) = err_response.error {
-                                                        let _ = tx.send(Err(error)).await;
-                                                        return;
-                                                    }
-                                                }
-                                                tracing::warn!(
-                                                    "Failed to parse stream chunk: {} - data: {}",
-                                                    e,
-                                                    data
-                                                );
-                                            }
-                                        }
+                        for data in decoder.push(&bytes) {
+                            // Parse the JSON chunk
+                            match serde_json::from_str::<LlamaStreamChunk>(&data) {
+                                Ok(chunk) => {
+                                    if !chunk.content.is_empty()
+                                        && tx.send(Ok(chunk.content)).await.is_err()
+                                    {
+                                        tracing::debug!("Receiver dropped, stopping stream");
+                                        return;
                                     }
+                                    if chunk.stop {
+                                        tracing::debug!("Stream completed (stop=true)");
+                                        return;
+                                    }
+                                }
+                                Err(e) => {
+                                    // Try parsing as error response
+                                    if let Some(error) =
+                                        serde_json::from_str::<LlamaErrorResponse>(&data)
+                                            .ok()
+                                            .and_then(|response| response.error)
+                                    {
+                                        let _ = tx.send(Err(error)).await;
+                                        return;
+                                    }
+                                    tracing::warn!(
+                                        "Failed to parse stream chunk: {} - data: {}",
+                                        e,
+                                        data
+                                    );
                                 }
                             }
                         }
@@ -479,5 +487,27 @@ impl AIDungeonMaster {
             })?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sse_decoder_character_split_across_chunks() {
+        let stream = "data: {\"content\":\"caf\u{e9} \u{2014} \u{201c}hi\u{201d}\"}\n\ndata: {\"stop\":true}\n\n";
+        let expected = vec![
+            "{\"content\":\"caf\u{e9} \u{2014} \u{201c}hi\u{201d}\"}".to_string(),
+            "{\"stop\":true}".to_string(),
+        ];
+
+        // Wherever the network cuts the stream, nothing may be lost
+        for cut in 0..=stream.len() {
+            let mut decoder = SseDecoder::default();
+            let mut payloads = decoder.push(&stream.as_bytes()[..cut]);
+            payloads.extend(decoder.push(&stream.as_bytes()[cut..]));
+            assert_eq!(payloads, expected, "cut at byte {}", cut);
+        }
     }
 }
