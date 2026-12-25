@@ -226,16 +226,12 @@ fn render_vitals(
         .get_animated_xp(character.experience)
         .unwrap_or(character.experience);
 
-    let xp_for_next_level = (character.level * 1000) as i32;
     let xp_in_current_level = display_xp % 1000;
     let xp_ratio = xp_in_current_level as f64 / 1000.0;
     let xp_gauge = Gauge::default()
         .block(Block::default().borders(Borders::NONE))
         .gauge_style(Style::default().fg(Color::Cyan))
-        .label(format!(
-            "⭐ XP {}/{}",
-            xp_in_current_level, xp_for_next_level
-        ))
+        .label(format!("⭐ XP {}/1000", xp_in_current_level))
         .ratio(xp_ratio);
     f.render_widget(xp_gauge, chunks[2]);
 }
@@ -1061,7 +1057,7 @@ fn render_sheet_header(f: &mut Frame, character: &Character, area: Rect) {
 fn render_sheet_vitals(f: &mut Frame, character: &Character, area: Rect) {
     let hp_ratio = bar_ratio(character.current_hp as f64, character.max_hp as f64);
     let ap_ratio = bar_ratio(character.current_ap as f64, character.max_ap as f64);
-    let xp_next_level = (character.level + 1) * 1000;
+    let xp_next_level = character.xp_for_next_level();
     let xp_ratio = bar_ratio(character.experience as f64, xp_next_level as f64);
 
     let lines = vec![

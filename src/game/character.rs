@@ -32,7 +32,7 @@
 //! ## Character Progression
 //!
 //! Characters gain experience points (XP) from combat and quests.
-//! Each level requires more XP: Level 2 needs 2000 XP, Level 3 needs 3000 XP, etc.
+//! Each level requires more XP: Level 2 needs 1000 XP in total, Level 3 needs 2000 XP, etc.
 //!
 //! ## Example
 //!
@@ -266,6 +266,11 @@ impl Character {
         }
     }
 
+    /// Total experience at which the next level is reached
+    pub fn xp_for_next_level(&self) -> u32 {
+        self.level.saturating_mul(1000)
+    }
+
     pub fn get_equipped_damage(&self) -> SmartString {
         if let Some(weapon_id) = &self.equipped_weapon {
             // Find the weapon in inventory
@@ -485,6 +490,21 @@ mod tests {
         character.level_up();
         assert_eq!(character.level, 2); // Now level 2
         assert!(character.max_hp > 0);
+    }
+
+    #[test]
+    fn test_xp_for_next_level_matches_leveling() {
+        let mut character = Character::new("Test".to_string(), Special::new());
+
+        for _ in 0..3 {
+            let needed = character.xp_for_next_level();
+            character.experience = needed - 1;
+            assert!(!character.can_level_up());
+            character.experience = needed;
+            assert!(character.can_level_up());
+            character.level_up();
+        }
+        assert_eq!(character.level, 4);
     }
 
     #[test]
