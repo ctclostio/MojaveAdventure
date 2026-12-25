@@ -237,6 +237,15 @@ fn parse_narrative_content(content: &str) -> Vec<NarrativeSection> {
             // Extract dialogue
             if let Some(dialogue) = extract_dialogue(line) {
                 sections.push(dialogue);
+                // Narration after the closing quote gets its own line
+                let rest = text_after_quote(line);
+                if has_words(rest) {
+                    sections.push(if is_mechanic_text(rest) {
+                        NarrativeSection::Mechanic(rest.to_string())
+                    } else {
+                        NarrativeSection::Text(rest.to_string())
+                    });
+                }
                 i += 1;
                 continue;
             }
@@ -295,10 +304,26 @@ fn extract_dialogue(line: &str) -> Option<NarrativeSection> {
                 return None;
             }
 
+            // Without a "Speaker:" label, a line that goes on after the quote
+            // ("Hi," she says. "Come in.") is narration: keep it in one piece
+            if !before_quote.ends_with(':') && has_words(text_after_quote(line)) {
+                return None;
+            }
+
             return Some(NarrativeSection::Dialogue(speaker, dialogue_text));
         }
     }
     None
+}
+
+/// Get whatever follows the first quoted part of a line
+fn text_after_quote(line: &str) -> &str {
+    line.splitn(3, '"').nth(2).unwrap_or("").trim()
+}
+
+/// Check if text holds more than punctuation
+fn has_words(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
 }
 
 /// Extract speaker and text from "Speaker: text" pattern
@@ -564,6 +589,36 @@ mod tests {
         let result = extract_dialogue(line);
 
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_text_after_dialogue_is_kept() {
+        // Narration around quotes stays whole
+        let line = "\"Hello there,\" she says. \"Follow me.\"";
+        let sections = parse_narrative_content(line);
+        assert_eq!(sections.len(), 1);
+        match &sections[0] {
+            NarrativeSection::Text(text) => assert_eq!(text, line),
+            _ => panic!("Expected text section"),
+        }
+
+        // A labelled speaker is still dialogue, followed by the rest of the line
+        let sections = parse_narrative_content("Guard: \"Halt right there!\" He raises his rifle.");
+        assert_eq!(sections.len(), 2);
+        match &sections[0] {
+            NarrativeSection::Dialogue(speaker, text) => {
+                assert_eq!(speaker, "Guard");
+                assert_eq!(text, "Halt right there!");
+            }
+            _ => panic!("Expected dialogue section"),
+        }
+        match &sections[1] {
+            NarrativeSection::Text(text) => assert_eq!(text, "He raises his rifle."),
+            _ => panic!("Expected text section"),
+        }
+
+        // Closing punctuation alone does not count as text
+        assert_eq!(parse_narrative_content("Guard: \"Halt there\".").len(), 1);
     }
 
     #[test]
