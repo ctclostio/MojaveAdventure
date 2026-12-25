@@ -14,6 +14,7 @@ use crate::ui::UI;
 use anyhow::Result;
 use colored::*;
 use std::fs;
+use std::io::{self, Write};
 use std::path::Path;
 
 /// Directory that holds the player's save files
@@ -45,8 +46,22 @@ fn save_in_dir(saves_dir: &Path, game_state: &GameState, filename: &str) -> Resu
     // only alphanumeric chars, hyphens, and underscores (no path separators).
     // This guarantees save_path is always within saves/ directory.
 
-    fs::write(save_path, json)?;
+    // Write to a temporary file and rename it over the save, so that a crash or a
+    // full disk part-way through leaves the previous save intact.
+    let temp_path = saves_dir.join(format!("{}.json.tmp", filename));
+    let written =
+        write_synced(&temp_path, json.as_bytes()).and_then(|_| fs::rename(&temp_path, &save_path));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&temp_path);
+        return Err(GameError::SaveFileError(e).into());
+    }
     Ok(())
+}
+
+fn write_synced(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(contents)?;
+    file.sync_all()
 }
 
 /// Load a game state from a file
@@ -202,6 +217,37 @@ mod tests {
 
         assert!(saves_dir.exists());
         assert!(saves_dir.join("test_creates_dir.json").exists());
+    }
+
+    #[test]
+    fn test_save_replaces_existing_save() {
+        let dir = tempdir().unwrap();
+        let saves_dir = dir.path().join("saves");
+
+        let mut game_state = create_test_game_state();
+        save_in_dir(&saves_dir, &game_state, "slot").unwrap();
+        game_state.day = 7;
+        save_in_dir(&saves_dir, &game_state, "slot").unwrap();
+
+        assert_eq!(load_from_dir(&saves_dir, "slot").unwrap().day, 7);
+        // No temporary file is left behind
+        assert_eq!(fs::read_dir(&saves_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn test_failed_save_keeps_previous_save() {
+        let dir = tempdir().unwrap();
+        let saves_dir = dir.path().join("saves");
+
+        let mut game_state = create_test_game_state();
+        save_in_dir(&saves_dir, &game_state, "slot").unwrap();
+
+        // Make the write fail: a directory is in the way of the new contents
+        fs::create_dir(saves_dir.join("slot.json.tmp")).unwrap();
+        game_state.day = 7;
+        assert!(save_in_dir(&saves_dir, &game_state, "slot").is_err());
+
+        assert_eq!(load_from_dir(&saves_dir, "slot").unwrap().day, 1);
     }
 
     #[test]
