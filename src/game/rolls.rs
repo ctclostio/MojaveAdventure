@@ -19,7 +19,7 @@ impl RollResult {
     pub fn format(&self) -> String {
         let outcome = if self.critical {
             "CRITICAL SUCCESS!"
-        } else if self.fumble {
+        } else if self.fumble && !self.success {
             "CRITICAL FAILURE!"
         } else if self.success {
             "Success"
@@ -37,7 +37,7 @@ impl RollResult {
     pub fn emoji(&self) -> &str {
         if self.critical {
             "⭐"
-        } else if self.fumble {
+        } else if self.fumble && !self.success {
             "💀"
         } else if self.success {
             "✓"
@@ -52,14 +52,18 @@ impl RollResult {
 /// This parser is designed to be forgiving of minor format variations
 #[allow(dead_code)] // Public API for integration tests
 pub fn parse_roll_request(text: &str) -> Option<(String, i32)> {
-    let lower = text.to_lowercase();
+    // ASCII-only lowercasing keeps byte offsets the same as in `text`
+    let lower = text.to_ascii_lowercase();
 
     // Primary pattern: Look for "SKILL: name DC number" or "STAT: name DC number"
-    if let Some(skill_start) = lower.find("skill:").or_else(|| lower.find("stat:")) {
-        let after_skill = &text[skill_start + 6..]; // Skip "skill:" or "stat:"
+    let name_start = ["skill:", "stat:"]
+        .iter()
+        .find_map(|label| lower.find(label).map(|pos| pos + label.len()));
+    if let Some(name_start) = name_start {
+        let after_skill = &text[name_start..];
 
         // Extract skill name (everything before "DC")
-        if let Some(dc_pos) = after_skill.to_lowercase().find("dc") {
+        if let Some(dc_pos) = lower[name_start..].find("dc") {
             let skill_name = after_skill[..dc_pos].trim().to_string();
 
             // Skip empty skill names
@@ -97,42 +101,110 @@ pub fn parse_roll_request(text: &str) -> Option<(String, i32)> {
     None
 }
 
+/// Skills and stats that natural language check requests can name
+const CHECK_NAMES: [&str; 25] = [
+    "small guns",
+    "big guns",
+    "energy weapons",
+    "melee weapons",
+    "unarmed",
+    "speech",
+    "sneak",
+    "lockpick",
+    "science",
+    "repair",
+    "barter",
+    "explosives",
+    "medicine",
+    "survival",
+    "throwing",
+    "first aid",
+    "doctor",
+    "outdoorsman",
+    "strength",
+    "perception",
+    "endurance",
+    "charisma",
+    "intelligence",
+    "agility",
+    "luck",
+];
+
+/// True if a word starts at `pos`, so that "dc" in "broadcast" doesn't count
+fn starts_word(text: &str, pos: usize) -> bool {
+    !text[..pos].ends_with(char::is_alphanumeric)
+}
+
+/// Find the first "DC <number>" (or, failing that, "difficulty <number>").
+/// `lower` must be ASCII-lowercased. Returns the number and its byte range,
+/// from the keyword to the last digit or the bracket that closes it.
+fn find_dc(lower: &str) -> Option<(i32, std::ops::Range<usize>)> {
+    for keyword in ["dc", "difficulty"] {
+        for (start, _) in lower.match_indices(keyword) {
+            if !starts_word(lower, start) {
+                continue;
+            }
+
+            // Skip any whitespace, colons, equal signs or "of" before the number
+            let is_separator = |c: char| c.is_whitespace() || c == ':' || c == '=';
+            let after = lower[start + keyword.len()..].trim_start_matches(is_separator);
+            let after = after.strip_prefix("of ").unwrap_or(after).trim_start();
+
+            let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            if let Ok(dc) = after[..digits].parse::<i32>() {
+                let mut end = lower.len() - after.len() + digits;
+                if lower[end..].starts_with([')', ']']) {
+                    end += 1;
+                }
+                return Some((dc, start..end));
+            }
+        }
+    }
+
+    None
+}
+
+/// Pick the skill or stat that the DC at `dc_range` belongs to.
+/// The narrative can mention others ("You sneak up to the terminal. This requires
+/// a Science check (DC 15)."), so prefer one in the same sentence as the DC, then
+/// one that is followed by "check" or "roll", then one before the DC, then the closest.
+fn find_check_name(lower: &str, dc_range: &std::ops::Range<usize>) -> Option<&'static str> {
+    let sentence_ends = ['.', '!', '?', '\n'];
+    let sentence_start = lower[..dc_range.start]
+        .rfind(sentence_ends)
+        .map_or(0, |pos| pos + 1);
+    let sentence_end = lower[dc_range.end..]
+        .find(sentence_ends)
+        .map_or(lower.len(), |pos| dc_range.end + pos);
+
+    CHECK_NAMES
+        .iter()
+        .flat_map(|name| lower.match_indices(name).map(move |(pos, _)| (pos, *name)))
+        .filter(|(pos, _)| starts_word(lower, *pos))
+        .min_by_key(|(pos, name)| {
+            // Skip the rest of the word ("lockpicking") and any markdown around it
+            let next_word = lower[pos + name.len()..]
+                .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                .trim_start_matches(|c: char| c.is_whitespace() || c == '*' || c == '_');
+            let is_check = ["check", "roll", "skill"]
+                .iter()
+                .any(|word| next_word.starts_with(word));
+
+            (
+                !(sentence_start..sentence_end).contains(pos),
+                !is_check,
+                *pos > dc_range.start,
+                pos.abs_diff(dc_range.start),
+            )
+        })
+        .map(|(_, name)| name)
+}
+
 /// Parse natural language skill check requests from DM responses
 /// Detects patterns like "make a Science check", "roll Lockpick", etc.
 pub fn parse_natural_roll_request(text: &str) -> Option<(String, i32)> {
-    let lower = text.to_lowercase();
-
-    // List of all possible skills and stats to detect
-    let skills = [
-        "small guns",
-        "big guns",
-        "energy weapons",
-        "melee weapons",
-        "unarmed",
-        "speech",
-        "sneak",
-        "lockpick",
-        "science",
-        "repair",
-        "barter",
-        "explosives",
-        "medicine",
-        "survival",
-        "throwing",
-        "first aid",
-        "doctor",
-        "outdoorsman",
-    ];
-
-    let stats = [
-        "strength",
-        "perception",
-        "endurance",
-        "charisma",
-        "intelligence",
-        "agility",
-        "luck",
-    ];
+    // ASCII-only lowercasing keeps byte offsets the same as in `text`
+    let lower = text.to_ascii_lowercase();
 
     // Common trigger phrases that indicate a skill check request
     let check_phrases = [
@@ -159,91 +231,10 @@ pub fn parse_natural_roll_request(text: &str) -> Option<(String, i32)> {
         return None;
     }
 
-    // Try to find a skill or stat name in the text
-    let mut found_skill = None;
+    let (dc, dc_range) = find_dc(&lower)?;
+    let name = find_check_name(&lower, &dc_range)?;
 
-    // Check for skills first (they're more specific)
-    for skill in &skills {
-        if lower.contains(skill) {
-            found_skill = Some(skill.to_string());
-            break;
-        }
-    }
-
-    // If no skill found, check for stats
-    if found_skill.is_none() {
-        for stat in &stats {
-            if lower.contains(stat) {
-                found_skill = Some(stat.to_string());
-                break;
-            }
-        }
-    }
-
-    // If we found a skill/stat, try to extract the DC
-    if let Some(skill_name) = found_skill {
-        // Strategy 1: Look for "DC" followed by a number (most common)
-        if let Some(dc_pos) = lower.find("dc") {
-            let after_dc = &text[dc_pos + 2..];
-
-            // Skip any whitespace, colons, or equal signs
-            let trimmed =
-                after_dc.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '=');
-
-            // Extract consecutive digits
-            let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
-
-            if !digits.is_empty() {
-                if let Ok(dc) = digits.parse::<i32>() {
-                    return Some((skill_name, dc));
-                }
-            }
-        }
-
-        // Strategy 2: Look for "(DC number)" or "[DC number]" patterns
-        for pattern in &["(dc ", "[dc ", "(DC ", "[DC "] {
-            if let Some(paren_dc) = text.find(pattern) {
-                let after_dc = &text[paren_dc + pattern.len()..];
-                if let Some(dc_str) = after_dc.split_whitespace().next() {
-                    // Remove trailing ) or ]
-                    let dc_clean = dc_str.trim_end_matches([')', ']']);
-                    if let Ok(dc) = dc_clean.parse::<i32>() {
-                        return Some((skill_name, dc));
-                    }
-                }
-            }
-        }
-
-        // Strategy 3: Look for "difficulty X" or "difficulty of X" patterns
-        if let Some(diff_pos) = lower.find("difficulty") {
-            let after_diff = &text[diff_pos + 10..];
-            let trimmed = after_diff.trim_start_matches(|c: char| {
-                c.is_whitespace() || c == ':' || c == 'o' || c == 'f'
-            });
-            let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
-
-            if !digits.is_empty() {
-                if let Ok(dc) = digits.parse::<i32>() {
-                    return Some((skill_name, dc));
-                }
-            }
-        }
-
-        // Strategy 4: Look for "against DC" pattern specifically
-        if let Some(against_pos) = lower.find("against dc") {
-            let after_against = &text[against_pos + 10..];
-            let trimmed = after_against.trim_start();
-            let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
-
-            if !digits.is_empty() {
-                if let Ok(dc) = digits.parse::<i32>() {
-                    return Some((skill_name, dc));
-                }
-            }
-        }
-    }
-
-    None
+    Some((name.to_string(), dc))
 }
 
 /// Truncate a DM response at the skill check statement
@@ -251,38 +242,21 @@ pub fn parse_natural_roll_request(text: &str) -> Option<(String, i32)> {
 /// This prevents AI commentary after skill checks from entering conversation history
 pub fn truncate_response_at_skill_check(text: &str) -> Option<String> {
     // First, check if there's a skill check in this text
-    if let Some((_skill, dc)) = parse_natural_roll_request(text) {
-        // Look for DC patterns in the text
-        let dc_patterns = [
-            format!("(dc {})", dc),
-            format!("(DC {})", dc),
-            format!("[dc {}]", dc),
-            format!("[DC {}]", dc),
-            format!("dc {}", dc),
-            format!("DC {}", dc),
-        ];
+    parse_natural_roll_request(text)?;
+    let (_dc, dc_range) = find_dc(&text.to_ascii_lowercase())?;
+    let end_of_dc = dc_range.end;
 
-        // Find the first matching DC pattern
-        for pattern in &dc_patterns {
-            if let Some(pos) = text.find(pattern) {
-                let end_of_dc = pos + pattern.len();
+    // Look for sentence ending within next 15 characters
+    let search_range = text[end_of_dc..].chars().take(15).collect::<String>();
 
-                // Look for sentence ending within next 15 characters
-                let search_range = &text[end_of_dc..].chars().take(15).collect::<String>();
-
-                if let Some(offset) = search_range.find(['.', '!', '?']) {
-                    // Found sentence ending nearby, include it
-                    let final_pos = end_of_dc + offset + 1;
-                    return Some(text[..final_pos].trim().to_string());
-                } else {
-                    // No sentence ending found nearby, add a period
-                    return Some(format!("{}.", text[..end_of_dc].trim()));
-                }
-            }
-        }
+    if let Some(offset) = search_range.find(['.', '!', '?']) {
+        // Found sentence ending nearby, include it
+        let final_pos = end_of_dc + offset + 1;
+        Some(text[..final_pos].trim().to_string())
+    } else {
+        // No sentence ending found nearby, add a period
+        Some(format!("{}.", text[..end_of_dc].trim()))
     }
-
-    None
 }
 
 /// Perform a skill or stat check
@@ -315,11 +289,12 @@ fn get_modifier(character: &Character, name: &str) -> (String, i32) {
     let lower = name.to_lowercase();
 
     // Check skills first
-    if lower.contains("small") || lower.contains("gun") || lower.contains("firearms") {
-        return ("Small Guns".to_string(), character.skills.small_guns as i32);
-    }
+    // Big Guns goes first: "big guns" also contains "gun"
     if lower.contains("big") || lower.contains("heavy") {
         return ("Big Guns".to_string(), character.skills.big_guns as i32);
+    }
+    if lower.contains("small") || lower.contains("gun") || lower.contains("firearms") {
+        return ("Small Guns".to_string(), character.skills.small_guns as i32);
     }
     if lower.contains("energy") {
         return (
@@ -350,6 +325,29 @@ fn get_modifier(character: &Character, name: &str) -> (String, i32) {
     }
     if lower.contains("repair") || lower.contains("fix") {
         return ("Repair".to_string(), character.skills.repair as i32);
+    }
+    if lower.contains("barter") {
+        return ("Barter".to_string(), character.skills.barter as i32);
+    }
+    if lower.contains("throwing") {
+        return ("Throwing".to_string(), character.skills.throwing as i32);
+    }
+    if lower.contains("doctor") {
+        return ("Doctor".to_string(), character.skills.doctor as i32);
+    }
+    // The DM prompt offers Medicine, Survival and Explosives, which the character
+    // sheet holds under their classic names: First Aid, Outdoorsman and Traps
+    if lower.contains("first aid") || lower.contains("medicine") {
+        return ("First Aid".to_string(), character.skills.first_aid as i32);
+    }
+    if lower.contains("outdoorsman") || lower.contains("survival") {
+        return (
+            "Outdoorsman".to_string(),
+            character.skills.outdoorsman as i32,
+        );
+    }
+    if lower.contains("traps") || lower.contains("explosives") {
+        return ("Traps".to_string(), character.skills.traps as i32);
     }
 
     // Check SPECIAL stats
@@ -486,6 +484,117 @@ mod tests {
         // Test that non-skill check text doesn't trigger
         let result = parse_natural_roll_request("You walk into the room and see a desk.");
         assert_eq!(result, None);
+    }
+
+    #[test]
+    fn test_parse_natural_roll_picks_the_requested_check() {
+        let tests = [
+            // Another skill or stat is mentioned earlier in the narrative
+            (
+                "You sneak past the guards to the terminal. This requires a Science check (DC 15).",
+                "science",
+                15,
+            ),
+            (
+                "The strength of the door is impressive. This requires a Perception check (DC 12).",
+                "perception",
+                12,
+            ),
+            // ... or in the same sentence
+            (
+                "This requires a Perception check to spot the sneaking raider (DC 14).",
+                "perception",
+                14,
+            ),
+            (
+                "You could sneak past, or make a DC 15 Science check.",
+                "science",
+                15,
+            ),
+            // A stat whose name is only part of another word
+            (
+                "Unluckily for you, you need to roll Agility, DC 11.",
+                "agility",
+                11,
+            ),
+            (
+                "The gate is in disrepair. DC 13 Strength check.",
+                "strength",
+                13,
+            ),
+            // The name can be inflected or wrapped in markdown
+            ("Make a **Lockpicking** check (DC 16).", "lockpick", 16),
+        ];
+
+        for (input, skill, dc) in tests {
+            assert_eq!(
+                parse_natural_roll_request(input),
+                Some((skill.to_string(), dc)),
+                "Failed to parse: {}",
+                input
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_natural_roll_finds_the_dc() {
+        let tests = [
+            // "dc" inside a word, or without a number, before the real DC
+            (
+                "The broadcast crackles. This requires a Science check (DC 15).",
+                15,
+            ),
+            (
+                "Your handcuffs rattle. You'll need a Science check with DC 18.",
+                18,
+            ),
+            (
+                "The DC ruins loom ahead. This requires a Science check (DC 12).",
+                12,
+            ),
+            ("Make a Science check against a DC of 17.", 17),
+            ("Make a Science check, difficulty of 14.", 14),
+            // Characters whose lowercase form has a different length in bytes
+            ("İİ nods. This requires a Science check (DC 15).", 15),
+            ("İİİİİİİİ: roll Science, DC 15", 15),
+        ];
+
+        for (input, dc) in tests {
+            assert_eq!(
+                parse_natural_roll_request(input),
+                Some(("science".to_string(), dc)),
+                "Failed to parse: {}",
+                input
+            );
+        }
+
+        let result = parse_natural_roll_request("You check the broadcast for science news.");
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn test_truncate_response_dc_formats() {
+        let tests = [
+            (
+                "Make a Lockpick check DC: 16. Let me know what you roll!",
+                "Make a Lockpick check DC: 16.",
+            ),
+            (
+                "Make a Science check with difficulty 14 and then we will see what happens.",
+                "Make a Science check with difficulty 14.",
+            ),
+            (
+                "İİ nods. This requires a Science check (Dc 15) - that is quite a high roll.",
+                "İİ nods. This requires a Science check (Dc 15).",
+            ),
+        ];
+
+        for (input, expected) in tests {
+            assert_eq!(
+                truncate_response_at_skill_check(input).as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     // ============ EDGE CASE TESTS ============
@@ -732,6 +841,25 @@ mod tests {
     }
 
     #[test]
+    fn test_roll_result_fumble_that_succeeds() {
+        // A natural 1 still succeeds when the modifier alone reaches the DC,
+        // so it must not be announced as a failure
+        let result = RollResult {
+            skill_name: "Small Guns".to_string(),
+            roll: 1,
+            modifier: 25,
+            total: 26,
+            dc: 15,
+            success: true,
+            critical: false,
+            fumble: true,
+        };
+
+        assert!(result.format().ends_with("- Success"));
+        assert_eq!(result.emoji(), "✓");
+    }
+
+    #[test]
     fn test_roll_result_format_success() {
         // Test formatting of normal success
         let result = RollResult {
@@ -870,30 +998,36 @@ mod tests {
             },
         );
 
+        let skills = &character.skills;
         let skills_to_test = vec![
-            "small guns",
-            "big guns",
-            "energy weapons",
-            "melee weapons",
-            "unarmed",
-            "speech",
-            "sneak",
-            "lockpick",
-            "science",
-            "repair",
-            "barter",
-            "explosives",
-            "medicine",
-            "survival",
-            "throwing",
-            "first aid",
-            "doctor",
-            "outdoorsman",
+            ("small guns", "Small Guns", skills.small_guns),
+            ("big guns", "Big Guns", skills.big_guns),
+            ("energy weapons", "Energy Weapons", skills.energy_weapons),
+            ("melee weapons", "Melee Weapons", skills.melee_weapons),
+            ("unarmed", "Unarmed", skills.unarmed),
+            ("speech", "Speech", skills.speech),
+            ("sneak", "Sneak", skills.sneak),
+            ("lockpick", "Lockpick", skills.lockpick),
+            ("science", "Science", skills.science),
+            ("repair", "Repair", skills.repair),
+            ("barter", "Barter", skills.barter),
+            ("explosives", "Traps", skills.traps),
+            ("medicine", "First Aid", skills.first_aid),
+            ("survival", "Outdoorsman", skills.outdoorsman),
+            ("throwing", "Throwing", skills.throwing),
+            ("first aid", "First Aid", skills.first_aid),
+            ("doctor", "Doctor", skills.doctor),
+            ("outdoorsman", "Outdoorsman", skills.outdoorsman),
         ];
 
-        for skill in skills_to_test {
-            let (name, _modifier) = get_modifier(&character, skill);
-            assert!(!name.is_empty(), "Should recognize skill: {}", skill);
+        for (skill, expected_name, expected_value) in skills_to_test {
+            let (name, modifier) = get_modifier(&character, skill);
+            assert_eq!(name, expected_name, "Wrong skill for: {}", skill);
+            assert_eq!(
+                modifier, expected_value as i32,
+                "Wrong modifier for {}",
+                skill
+            );
         }
     }
 
@@ -986,6 +1120,18 @@ mod tests {
             let result = parse_roll_request(input);
             assert_eq!(result, expected, "Failed to parse: {}", input);
         }
+    }
+
+    #[test]
+    fn test_parse_roll_request_label_and_offsets() {
+        // "STAT:" is one byte shorter than "SKILL:"
+        let result = parse_roll_request("STAT:perception DC 10");
+        assert_eq!(result, Some(("perception".to_string(), 10)));
+        assert_eq!(parse_roll_request("Check your STAT:"), None);
+
+        // "İ" takes more bytes in lowercase
+        let result = parse_roll_request("İİ nods. SKILL: lockpick DC 15");
+        assert_eq!(result, Some(("lockpick".to_string(), 15)));
     }
 
     #[test]
