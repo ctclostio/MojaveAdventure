@@ -52,14 +52,18 @@ impl RollResult {
 /// This parser is designed to be forgiving of minor format variations
 #[allow(dead_code)] // Public API for integration tests
 pub fn parse_roll_request(text: &str) -> Option<(String, i32)> {
-    let lower = text.to_lowercase();
+    // ASCII-only lowercasing keeps byte offsets the same as in `text`
+    let lower = text.to_ascii_lowercase();
 
     // Primary pattern: Look for "SKILL: name DC number" or "STAT: name DC number"
-    if let Some(skill_start) = lower.find("skill:").or_else(|| lower.find("stat:")) {
-        let after_skill = &text[skill_start + 6..]; // Skip "skill:" or "stat:"
+    let name_start = ["skill:", "stat:"]
+        .iter()
+        .find_map(|label| lower.find(label).map(|pos| pos + label.len()));
+    if let Some(name_start) = name_start {
+        let after_skill = &text[name_start..];
 
         // Extract skill name (everything before "DC")
-        if let Some(dc_pos) = after_skill.to_lowercase().find("dc") {
+        if let Some(dc_pos) = lower[name_start..].find("dc") {
             let skill_name = after_skill[..dc_pos].trim().to_string();
 
             // Skip empty skill names
@@ -1097,6 +1101,18 @@ mod tests {
             let result = parse_roll_request(input);
             assert_eq!(result, expected, "Failed to parse: {}", input);
         }
+    }
+
+    #[test]
+    fn test_parse_roll_request_label_and_offsets() {
+        // "STAT:" is one byte shorter than "SKILL:"
+        let result = parse_roll_request("STAT:perception DC 10");
+        assert_eq!(result, Some(("perception".to_string(), 10)));
+        assert_eq!(parse_roll_request("Check your STAT:"), None);
+
+        // "İ" takes more bytes in lowercase
+        let result = parse_roll_request("İİ nods. SKILL: lockpick DC 15");
+        assert_eq!(result, Some(("lockpick".to_string(), 15)));
     }
 
     #[test]
