@@ -219,6 +219,16 @@ async fn main() {
     tracing::info!("Game exited normally");
 }
 
+/// Where console log lines go: nowhere while the TUI or the stat allocator owns
+/// the screen (both use raw mode), because they would be written across it
+fn console_writer() -> Box<dyn std::io::Write> {
+    if crossterm::terminal::is_raw_mode_enabled().unwrap_or(false) {
+        Box::new(std::io::sink())
+    } else {
+        Box::new(std::io::stdout())
+    }
+}
+
 /// Initialize tracing subscriber for logging
 fn init_logging() {
     use tracing_subscriber::{
@@ -241,6 +251,7 @@ fn init_logging() {
 
     // Console layer - INFO and above
     let console_layer = fmt::layer()
+        .with_writer(console_writer)
         .with_target(false)
         .with_thread_ids(false)
         .with_file(true)
