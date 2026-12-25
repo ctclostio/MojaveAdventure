@@ -688,6 +688,11 @@ fn handle_combat_command(app: &mut App, input: &str) -> Option<anyhow::Result<()
                     // Enemy turn
                     handle_enemy_turn(app);
 
+                    // Dying clears the enemy list, which would read as a victory below
+                    if !app.game_state.character.is_alive() {
+                        return Some(Ok(()));
+                    }
+
                     // Check if combat ended
                     if app.game_state.combat.all_enemies_dead() {
                         let total_xp = app.game_state.combat.total_xp_reward();
@@ -1003,4 +1008,48 @@ async fn extract_entities_background(
 
     let summary = entities.summary();
     Ok(Some((entities, summary)))
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+    use crate::game::character::{Character, Special};
+    use crate::game::combat::Enemy;
+    use crate::tui::app::ViewMode;
+
+    fn test_app() -> App {
+        App::new(GameState::new(Character::new("Test", Special::new())))
+    }
+
+    fn log_contains(app: &App, text: &str) -> bool {
+        app.message_log.iter().any(|m| m.content.contains(text))
+    }
+
+    /// An app whose player has just been killed while attacking
+    fn app_after_deadly_attack() -> App {
+        let mut app = test_app();
+        app.game_state.character.current_hp = 1;
+        // Too tough to die before it lands a hit
+        let mut enemy = Enemy::super_mutant(1);
+        enemy.current_hp = 100_000;
+        enemy.skill = 100;
+        app.game_state.combat.start_combat(vec![enemy]);
+        for _ in 0..1000 {
+            if app.death_info.is_some() {
+                break;
+            }
+            let _ = handle_combat_command(&mut app, "attack 1");
+        }
+        app
+    }
+
+    #[test]
+    fn test_dying_during_an_attack_is_not_a_victory() {
+        let app = app_after_deadly_attack();
+
+        assert!(!app.game_state.character.is_alive());
+        assert!(!log_contains(&app, "Victory"));
+        assert!(app.death_info.is_some());
+        assert_eq!(app.view_mode, ViewMode::GameOver);
+    }
 }
