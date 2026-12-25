@@ -431,8 +431,9 @@ impl App {
             }
         }
 
-        // Check if we're in thinking mode (analysis channel or emoji indicators)
-        if Self::is_thinking_indicator(&self.thinking_line_buffer) {
+        // Check if we're in thinking mode (analysis channel or <think> tag). An emoji only
+        // marks its own line as thinking, so those are dropped line by line below.
+        if Self::opens_thinking_block(&self.thinking_line_buffer) {
             self.in_thinking_mode = true;
         }
 
@@ -485,7 +486,6 @@ impl App {
             let is_thinking = Self::is_thinking_indicator(trimmed);
 
             if is_thinking {
-                self.in_thinking_mode = true;
                 tracing::trace!("Filtered thinking line: {}", line);
             } else if !line.trim().is_empty() {
                 // Strip channel markers first
@@ -517,23 +517,8 @@ impl App {
     /// NOTE: Meta-commentary detection is NOT done here to avoid false positives on narrative text
     /// Meta-commentary is stripped only during the final cleanup pass in strip_thinking_content
     fn is_thinking_indicator(line: &str) -> bool {
-        // OpenAI/GPT-OSS thinking tags
-        if line.contains("<think>") || line.starts_with("<think") {
+        if Self::opens_thinking_block(line) {
             return true;
-        }
-
-        // GPT-OSS harmony format channel markers for analysis/thinking
-        let harmony_thinking_markers = [
-            "<|channel|>analysis",
-            "<|analysis|>",
-            "<|start|>assistant<|channel|>analysis",
-        ];
-
-        // Check for harmony format thinking markers anywhere in line
-        for marker in &harmony_thinking_markers {
-            if line.contains(marker) {
-                return true;
-            }
         }
 
         // GPT-OSS uses these emojis for chain-of-thought reasoning
@@ -552,6 +537,30 @@ impl App {
         // on legitimate narrative text containing phrases like "Let me show you" (dialogue)
         // or "We should explore" (NPC speech). Meta-commentary is only stripped in the final
         // cleanup pass via strip_meta_commentary_sentences.
+
+        false
+    }
+
+    /// Check if text opens a thinking block that lasts until an end-of-thinking marker
+    fn opens_thinking_block(line: &str) -> bool {
+        // OpenAI/GPT-OSS thinking tags
+        if line.contains("<think>") || line.starts_with("<think") {
+            return true;
+        }
+
+        // GPT-OSS harmony format channel markers for analysis/thinking
+        let harmony_thinking_markers = [
+            "<|channel|>analysis",
+            "<|analysis|>",
+            "<|start|>assistant<|channel|>analysis",
+        ];
+
+        // Check for harmony format thinking markers anywhere in line
+        for marker in &harmony_thinking_markers {
+            if line.contains(marker) {
+                return true;
+            }
+        }
 
         false
     }
@@ -2110,5 +2119,33 @@ mod tests {
         app.add_to_history("jalapeño");
         app.history_up();
         assert_eq!(app.cursor_position, 8);
+    }
+
+    // ============================================================================
+    // STREAMING TESTS
+    // ============================================================================
+
+    /// Feed the tokens through the same steps as the game loop and end the stream
+    fn stream_tokens(app: &mut App, tokens: &[&str]) -> Option<String> {
+        let (tx, rx) = tokio::sync::mpsc::channel(tokens.len().max(1));
+        app.start_streaming(rx);
+        for token in tokens {
+            tx.try_send(Ok(token.to_string())).unwrap();
+        }
+        drop(tx);
+        while let Some(Ok(token)) = app.try_recv_token() {
+            app.append_streaming_token(token);
+        }
+        app.check_stream_finished()
+    }
+
+    #[test]
+    fn test_stream_emoji_thinking_ends_with_its_line() {
+        let mut app = create_test_app();
+        let tokens = ["🤔 A fight fits", " here.\n", "A raider lunges", " at you."];
+        assert_eq!(
+            stream_tokens(&mut app, &tokens).as_deref(),
+            Some("A raider lunges at you.")
+        );
     }
 }
