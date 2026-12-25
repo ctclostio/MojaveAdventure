@@ -28,7 +28,7 @@ pub fn validate_character_name(name: &str) -> Result<(), GameError> {
         );
     }
 
-    if trimmed.len() > 50 {
+    if trimmed.chars().count() > 50 {
         return Err(CharacterError::InvalidName(
             "Character name must be 50 characters or less".to_string(),
         )
@@ -82,7 +82,7 @@ pub fn validate_save_name(name: &str) -> Result<(), GameError> {
         ));
     }
 
-    if name.len() > 50 {
+    if name.chars().count() > 50 {
         return Err(GameError::InvalidInput(
             "Save name must be 50 characters or less".to_string(),
         ));
@@ -175,6 +175,9 @@ mod tests {
         assert!(validate_character_name("O'Brien").is_ok());
         assert!(validate_character_name("Jean-Luc").is_ok());
         assert!(validate_character_name("A").is_ok());
+        // The limit is in characters: 50 two-byte letters are fine, 51 are not
+        assert!(validate_character_name(&"é".repeat(50)).is_ok());
+        assert!(validate_character_name(&"é".repeat(51)).is_err());
 
         // Invalid names
         assert!(validate_character_name("").is_err());
@@ -191,6 +194,8 @@ mod tests {
         assert!(validate_save_name("my_save").is_ok());
         assert!(validate_save_name("save-01").is_ok());
         assert!(validate_save_name("QuickSave").is_ok());
+        assert!(validate_save_name(&"é".repeat(50)).is_ok());
+        assert!(validate_save_name(&"é".repeat(51)).is_err());
 
         // Invalid save names
         assert!(validate_save_name("").is_err());
