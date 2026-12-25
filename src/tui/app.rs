@@ -778,10 +778,16 @@ impl App {
         if !self.thinking_line_buffer.is_empty() {
             let remaining = std::mem::take(&mut self.thinking_line_buffer);
             let trimmed = remaining.trim();
+            // If nothing else is shown yet, this is the whole response: leave it to the
+            // sentence-level pass below instead of dropping all of it for its first words
+            let is_whole_response = self
+                .filtered_streaming_message
+                .as_deref()
+                .is_some_and(str::is_empty);
             // Skip if it's thinking indicator OR meta-commentary
             if !trimmed.is_empty()
                 && !Self::is_thinking_indicator(trimmed)
-                && !Self::is_meta_commentary(trimmed)
+                && (is_whole_response || !Self::is_meta_commentary(trimmed))
             {
                 if let Some(ref mut filtered) = self.filtered_streaming_message {
                     if !filtered.is_empty() {
@@ -2146,6 +2152,22 @@ mod tests {
         assert_eq!(
             stream_tokens(&mut app, &tokens).as_deref(),
             Some("A raider lunges at you.")
+        );
+    }
+
+    #[test]
+    fn test_stream_single_paragraph_keeps_text_after_meta_sentence() {
+        let mut app = create_test_app();
+        let tokens = ["Let me think. ", "Behind the door a ghoul snarls."];
+        assert_eq!(
+            stream_tokens(&mut app, &tokens).as_deref(),
+            Some("Behind the door a ghoul snarls.")
+        );
+
+        // Nothing but meta-commentary is still filtered out
+        assert_eq!(
+            stream_tokens(&mut app, &["We should describe the environment."]),
+            None
         );
     }
 }
