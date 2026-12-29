@@ -41,6 +41,9 @@ pub struct App {
     /// Current view mode (normal, inventory, worldbook, etc.)
     pub view_mode: ViewMode,
 
+    /// Whether the view was already switched for the current combat
+    combat_view_shown: bool,
+
     /// Scroll offset for the message log
     pub scroll_offset: usize,
 
@@ -73,6 +76,9 @@ pub struct App {
 
     /// Channel receiver for streaming tokens
     pub stream_receiver: Option<tokio::sync::mpsc::Receiver<Result<String, String>>>,
+
+    /// Player input the AI has not started to answer yet, so not in the history
+    pub pending_player_turn: Option<String>,
 
     /// Flicker state for retro CRT effect (toggles randomly)
     pub should_flicker: bool,
@@ -143,6 +149,7 @@ impl App {
             message_log: VecDeque::new(),
             max_log_size: 100,
             view_mode: ViewMode::Normal,
+            combat_view_shown: false,
             scroll_offset: 0,
             waiting_for_ai: false,
             worldbook_browser: WorldbookBrowser::new(),
@@ -154,6 +161,7 @@ impl App {
             in_thinking_mode: false,
             is_streaming: false,
             stream_receiver: None,
+            pending_player_turn: None,
             should_flicker: false,
             death_info: None,
             last_autosave_time: SystemTime::now()
@@ -326,8 +334,14 @@ impl App {
     }
 
     /// Update view mode based on combat status
+    ///
+    /// Called before every draw. Combat takes over the view when it starts and replaces the
+    /// normal view, but leaves a view alone that the player opened during the fight.
     pub fn update_view_mode_for_combat(&mut self) {
-        if self.game_state.combat.active && self.view_mode != ViewMode::Combat {
+        let combat_started = self.game_state.combat.active && !self.combat_view_shown;
+        self.combat_view_shown = self.game_state.combat.active;
+
+        if combat_started || (self.game_state.combat.active && self.view_mode == ViewMode::Normal) {
             self.view_mode = ViewMode::Combat;
         } else if !self.game_state.combat.active && self.view_mode == ViewMode::Combat {
             self.view_mode = ViewMode::Normal;
@@ -369,7 +383,8 @@ impl App {
     /// Returns Some(response) if streaming finished, None if still streaming
     pub fn check_stream_finished(&mut self) -> Option<String> {
         if let Some(ref mut rx) = self.stream_receiver {
-            if rx.is_closed() {
+            // Closed only means that the sender is gone: tokens may still be queued
+            if rx.is_closed() && rx.is_empty() {
                 return self.finish_streaming();
             }
         }
@@ -1344,6 +1359,7 @@ impl App {
         self.thinking_line_buffer.clear();
         self.in_thinking_mode = false;
         self.stream_receiver = None;
+        self.pending_player_turn = None;
     }
 
     /// Update flicker state for retro CRT effect
@@ -1369,7 +1385,6 @@ impl App {
     }
 
     /// Reset the game to start a new playthrough
-    #[allow(dead_code)]
     pub fn restart_game(&mut self) {
         // Create a new character with the same name and SPECIAL stats
         let character_name = self.game_state.character.name.to_string();
@@ -1409,6 +1424,11 @@ impl App {
             return false;
         }
 
+        // Keep the last autosave from before the player died
+        if !self.game_state.character.is_alive() {
+            return false;
+        }
+
         let current_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -1418,11 +1438,12 @@ impl App {
         let interval_seconds = (autosave_interval_minutes as u64) * 60;
 
         if elapsed_seconds >= interval_seconds {
+            // Also after a failure, so that it is retried next interval and not every tick
+            self.last_autosave_time = current_time;
             if let Err(e) = crate::game::persistence::save_to_file(&self.game_state, "autosave") {
                 self.add_system_message(format!("[Autosave failed: {}]", e));
                 return false;
             }
-            self.last_autosave_time = current_time;
             self.add_system_message("[Game autosaved]".to_string());
             return true;
         }
@@ -1514,14 +1535,15 @@ impl App {
             return;
         }
 
+        // Spelled as handle_player_input expects them, without a slash
         let commands = vec![
-            "/help",
-            "/quit",
-            "/inventory",
-            "/stats",
-            "/worldbook",
-            "/equip",
-            "/save",
+            "help",
+            "quit",
+            "inventory",
+            "stats",
+            "worldbook",
+            "equip",
+            "save",
             "look",
             "status",
             "north",
@@ -1644,6 +1666,16 @@ mod tests {
     }
 
     #[test]
+    fn test_no_autosave_after_death() {
+        let mut app = create_test_app();
+        app.last_autosave_time = 0; // long overdue
+        app.game_state.character.current_hp = 0;
+
+        assert!(!app.check_and_perform_autosave(5));
+        assert_eq!(app.message_log.len(), 2); // only the welcome messages
+    }
+
+    #[test]
     fn test_view_mode() {
         let mut app = create_test_app();
         assert_eq!(app.view_mode, ViewMode::Normal);
@@ -1658,6 +1690,59 @@ mod tests {
         app.game_state.combat.active = false;
         app.update_view_mode_for_combat();
         assert_eq!(app.view_mode, ViewMode::Normal);
+    }
+
+    #[test]
+    fn test_tab_complete_gives_working_commands() {
+        for (typed, command) in [("he", "help"), ("inv", "inventory"), ("wo", "worldbook")] {
+            let mut app = create_test_app();
+            for c in typed.chars() {
+                app.enter_char(c);
+            }
+            app.tab_complete();
+            assert_eq!(app.input, command);
+            assert_eq!(app.cursor_position, command.len());
+        }
+    }
+
+    #[test]
+    fn test_views_can_be_opened_during_combat() {
+        let mut app = create_test_app();
+        app.game_state.combat.active = true;
+        app.update_view_mode_for_combat();
+        assert_eq!(app.view_mode, ViewMode::Combat);
+
+        // Opened by the player: stays until it is closed
+        app.set_view_mode(ViewMode::Equipment);
+        app.update_view_mode_for_combat();
+        assert_eq!(app.view_mode, ViewMode::Equipment);
+
+        // Closing it goes back to the fight
+        app.set_view_mode(ViewMode::Normal);
+        app.update_view_mode_for_combat();
+        assert_eq!(app.view_mode, ViewMode::Combat);
+    }
+
+    #[test]
+    fn test_stream_not_finished_while_tokens_are_queued() {
+        let mut app = create_test_app();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        app.start_streaming(rx);
+        app.append_streaming_token("The door ".to_string());
+
+        // The last token arrives and the sender is dropped after the loop drained the channel
+        tx.try_send(Ok("creaks open.".to_string())).unwrap();
+        drop(tx);
+        assert_eq!(app.check_stream_finished(), None);
+        assert!(app.is_streaming);
+
+        while let Some(Ok(token)) = app.try_recv_token() {
+            app.append_streaming_token(token);
+        }
+        assert_eq!(
+            app.check_stream_finished().as_deref(),
+            Some("The door creaks open.")
+        );
     }
 
     #[test]
