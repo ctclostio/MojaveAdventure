@@ -89,10 +89,46 @@ struct LlamaStreamChunk {
 }
 
 /// Error response from llama.cpp (used when stream chunk parsing fails)
+///
+/// The server sends `{"error": {"code": .., "message": "..", "type": ".."}}`;
+/// older builds sent a plain string.
 #[derive(Debug, Deserialize)]
 struct LlamaErrorResponse {
     #[serde(default)]
-    error: Option<String>,
+    error: Option<serde_json::Value>,
+}
+
+impl LlamaErrorResponse {
+    /// Human-readable error text, if this is an error response at all
+    fn into_message(self) -> Option<String> {
+        let error = self.error?;
+        let text = error.as_str().or_else(|| error.get("message")?.as_str());
+        Some(text.map_or_else(|| error.to_string(), str::to_string))
+    }
+}
+
+/// Splits a server-sent event byte stream into the payloads of its `data:` lines
+///
+/// Network chunks can end anywhere, including inside a multi-byte character, so
+/// bytes are kept until their line is complete and only then decoded.
+#[derive(Default)]
+struct SseDecoder {
+    buffer: Vec<u8>,
+}
+
+impl SseDecoder {
+    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.buffer.extend_from_slice(bytes);
+
+        let mut payloads = Vec::new();
+        while let Some(line_end) = self.buffer.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buffer.drain(..=line_end).collect();
+            if let Some(data) = String::from_utf8_lossy(&line).strip_prefix("data: ") {
+                payloads.push(data.trim_end().to_string());
+            }
+        }
+        payloads
+    }
 }
 
 #[derive(Clone)]
@@ -181,57 +217,41 @@ impl AIDungeonMaster {
             let mut stream = response.bytes_stream();
             use futures_util::StreamExt;
 
-            let mut buffer = String::new();
+            let mut decoder = SseDecoder::default();
 
             while let Some(chunk_result) = stream.next().await {
                 match chunk_result {
                     Ok(bytes) => {
-                        // Append new bytes to buffer
-                        if let Ok(text) = std::str::from_utf8(&bytes) {
-                            buffer.push_str(text);
-
-                            // Process complete SSE events (data: {...}\n\n)
-                            while let Some(event_end) = buffer.find("\n\n") {
-                                let event = buffer[..event_end].to_string();
-                                buffer = buffer[event_end + 2..].to_string();
-
-                                // Parse SSE data line
-                                for line in event.lines() {
-                                    if let Some(data) = line.strip_prefix("data: ") {
-                                        // Parse the JSON chunk
-                                        match serde_json::from_str::<LlamaStreamChunk>(data) {
-                                            Ok(chunk) => {
-                                                if !chunk.content.is_empty()
-                                                    && tx.send(Ok(chunk.content)).await.is_err()
-                                                {
-                                                    tracing::debug!(
-                                                        "Receiver dropped, stopping stream"
-                                                    );
-                                                    return;
-                                                }
-                                                if chunk.stop {
-                                                    tracing::debug!("Stream completed (stop=true)");
-                                                    return;
-                                                }
-                                            }
-                                            Err(e) => {
-                                                // Try parsing as error response
-                                                if let Ok(err_response) =
-                                                    serde_json::from_str::<LlamaErrorResponse>(data)
-                                                {
-                                                    if let Some(error) = err_response.error {
-                                                        let _ = tx.send(Err(error)).await;
-                                                        return;
-                                                    }
-                                                }
-                                                tracing::warn!(
-                                                    "Failed to parse stream chunk: {} - data: {}",
-                                                    e,
-                                                    data
-                                                );
-                                            }
-                                        }
+                        for data in decoder.push(&bytes) {
+                            // Parse the JSON chunk
+                            match serde_json::from_str::<LlamaStreamChunk>(&data) {
+                                Ok(chunk) => {
+                                    if !chunk.content.is_empty()
+                                        && tx.send(Ok(chunk.content)).await.is_err()
+                                    {
+                                        tracing::debug!("Receiver dropped, stopping stream");
+                                        return;
                                     }
+                                    if chunk.stop {
+                                        tracing::debug!("Stream completed (stop=true)");
+                                        return;
+                                    }
+                                }
+                                Err(e) => {
+                                    // Try parsing as error response
+                                    if let Some(error) =
+                                        serde_json::from_str::<LlamaErrorResponse>(&data)
+                                            .ok()
+                                            .and_then(LlamaErrorResponse::into_message)
+                                    {
+                                        let _ = tx.send(Err(error)).await;
+                                        return;
+                                    }
+                                    tracing::warn!(
+                                        "Failed to parse stream chunk: {} - data: {}",
+                                        e,
+                                        data
+                                    );
                                 }
                             }
                         }
@@ -272,20 +292,21 @@ impl AIDungeonMaster {
     /// Build the prompt with game context (with caching)
     ///
     /// Uses WorldbookCache to cache expensive worldbook context building (~20x speedup).
+    /// Drops the oldest conversation turns when the prompt would not fit the context window.
     async fn build_prompt(&self, game_state: &GameState, player_action: &str) -> String {
-        let mut prompt = String::with_capacity(4096);
+        let mut system = String::with_capacity(4096);
 
         // System prompt from template
         match templates::render_system_prompt() {
             Ok(system_prompt) => {
-                prompt.push_str(&system_prompt);
-                prompt.push_str("\n\n");
+                system.push_str(&system_prompt);
+                system.push_str("\n\n");
             }
             Err(e) => {
                 // Fallback to config system prompt if template fails
                 tracing::error!("Failed to render system prompt template: {}", e);
-                prompt.push_str(&self.config.system_prompt);
-                prompt.push_str("\n\n");
+                system.push_str(&self.config.system_prompt);
+                system.push_str("\n\n");
             }
         }
 
@@ -305,7 +326,7 @@ impl AIDungeonMaster {
         };
 
         // Get conversation history
-        let conversation_history = if !game_state.conversation.is_empty() {
+        let mut conversation_history = if !game_state.conversation.is_empty() {
             Self::get_conversation_messages(&game_state.conversation)
         } else if !game_state.story.is_empty() {
             // Fallback for old save files
@@ -314,26 +335,8 @@ impl AIDungeonMaster {
             Vec::new()
         };
 
-        // Render context template
-        match templates::render_context(
-            Some(&character_ctx),
-            Some(&inventory_items),
-            combat_ctx.as_ref(),
-            Some(&conversation_history),
-        ) {
-            Ok(context) => prompt.push_str(&context),
-            Err(e) => {
-                tracing::error!("Failed to render context template: {}", e);
-                // Fallback to old methods if template fails
-                prompt.push_str(&Self::build_character_section(&game_state.character));
-                prompt.push_str(&Self::build_inventory_section(
-                    &game_state.character.inventory,
-                ));
-            }
-        }
-
-        // Location and worldbook (with caching)
-        prompt.push_str(&format!("Location: {}\n\n", game_state.location));
+        // Location, worldbook (with caching) and current player action
+        let mut ending = format!("Location: {}\n\n", game_state.location);
 
         // Use WorldbookCache to cache expensive worldbook.build_context() calls
         let worldbook_hash = cache::hash_worldbook_state(&game_state.worldbook);
@@ -343,26 +346,67 @@ impl AIDungeonMaster {
             .await;
 
         if !worldbook_context.is_empty() {
-            prompt.push_str(&worldbook_context);
-            prompt.push('\n');
+            ending.push_str(&worldbook_context);
+            ending.push('\n');
         }
 
-        // Current player action
-        prompt.push_str(&format!(">>> PLAYER: {}\n\n>>> DM (YOU):", player_action));
+        ending.push_str(&format!(">>> PLAYER: {}\n\n>>> DM (YOU):", player_action));
 
-        // Warn if prompt is using >75% of context window (leaving room for response)
-        let estimated_tokens = self.estimate_tokens(&prompt).await;
-        let warning_threshold = (self.config.context_window as f32 * 0.75) as usize;
-        if estimated_tokens > warning_threshold {
-            tracing::warn!(
-                "Large prompt detected: {} tokens ({}% of {} token context window). Consider reducing worldbook or conversation history.",
+        // Keep the prompt within 75% of the context window (leaving room for response)
+        let context_window = self.context_window();
+        let token_limit = (context_window as f32 * 0.75) as usize;
+
+        loop {
+            // Render context template
+            let context = match templates::render_context(
+                Some(&character_ctx),
+                Some(&inventory_items),
+                combat_ctx.as_ref(),
+                Some(&conversation_history),
+            ) {
+                Ok(context) => context,
+                Err(e) => {
+                    tracing::error!("Failed to render context template: {}", e);
+                    // Fallback to old methods if template fails
+                    Self::build_character_section(&game_state.character)
+                        + Self::build_inventory_section(&game_state.character.inventory).as_str()
+                }
+            };
+
+            let prompt = format!("{}{}{}", system, context, ending);
+            let estimated_tokens = self.estimate_tokens(&prompt).await;
+            if estimated_tokens <= token_limit {
+                return prompt;
+            }
+
+            if conversation_history.is_empty() {
+                tracing::warn!(
+                    "Large prompt detected: {} tokens ({}% of {} token context window). Consider reducing worldbook or raising the context window.",
+                    estimated_tokens,
+                    (estimated_tokens as f32 / context_window as f32 * 100.0) as usize,
+                    context_window
+                );
+                return prompt;
+            }
+
+            tracing::debug!(
+                "Prompt is {} tokens (limit {}), dropping oldest conversation turn",
                 estimated_tokens,
-                (estimated_tokens as f32 / self.config.context_window as f32 * 100.0) as usize,
-                self.config.context_window
+                token_limit
             );
+            conversation_history.remove(0);
         }
+    }
 
-        prompt
+    /// Context window the server really has: one we start ourselves gets `narrative_ctx_size`
+    fn context_window(&self) -> i32 {
+        if self.config.auto_start {
+            self.config
+                .context_window
+                .min(self.config.narrative_ctx_size)
+        } else {
+            self.config.context_window
+        }
     }
 
     /// Build character context for templates
@@ -466,7 +510,8 @@ impl AIDungeonMaster {
     pub async fn test_connection(&self) -> Result<()> {
         let url = format!("{}/health", self.config.server_url);
 
-        self.client
+        let response = self
+            .client
             .get(&url)
             .timeout(Duration::from_secs(10))
             .send()
@@ -478,6 +523,130 @@ impl AIDungeonMaster {
                 ))
             })?;
 
+        // llama-server answers 503 while the model is still loading
+        if !response.status().is_success() {
+            return Err(GameError::AIConnectionError(format!(
+                "llama.cpp at {} is not ready: {}",
+                self.config.server_url,
+                response.status()
+            ))
+            .into());
+        }
+
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sse_decoder_character_split_across_chunks() {
+        let stream = "data: {\"content\":\"caf\u{e9} \u{2014} \u{201c}hi\u{201d}\"}\n\ndata: {\"stop\":true}\n\n";
+        let expected = vec![
+            "{\"content\":\"caf\u{e9} \u{2014} \u{201c}hi\u{201d}\"}".to_string(),
+            "{\"stop\":true}".to_string(),
+        ];
+
+        // Wherever the network cuts the stream, nothing may be lost
+        for cut in 0..=stream.len() {
+            let mut decoder = SseDecoder::default();
+            let mut payloads = decoder.push(&stream.as_bytes()[..cut]);
+            payloads.extend(decoder.push(&stream.as_bytes()[cut..]));
+            assert_eq!(payloads, expected, "cut at byte {}", cut);
+        }
+    }
+
+    #[test]
+    fn test_error_response_object_and_string() {
+        let message = |json: &str| {
+            serde_json::from_str::<LlamaErrorResponse>(json)
+                .unwrap()
+                .into_message()
+        };
+
+        assert_eq!(
+            message(
+                r#"{"error":{"code":500,"message":"Context size has been exceeded.","type":"server_error"}}"#
+            ),
+            Some("Context size has been exceeded.".to_string())
+        );
+        assert_eq!(
+            message(r#"{"error":"out of memory"}"#),
+            Some("out of memory".to_string())
+        );
+        assert_eq!(message(r#"{"other":1}"#), None);
+    }
+
+    #[tokio::test]
+    async fn test_prompt_drops_oldest_turns_to_fit_context_window() {
+        use crate::game::character::{Character, Special};
+
+        let mut game = GameState::new(Character::new("Tester".to_string(), Special::new()));
+        for turn in 0..5 {
+            game.conversation
+                .add_player_turn(format!("player turn {}", turn));
+            game.conversation.add_dm_turn(format!(
+                "dm turn {} {}",
+                turn,
+                "wasteland dust ".repeat(600)
+            ));
+        }
+
+        let config = crate::config::Config::default().llama;
+        let limit = config.context_window as usize * 3 / 4;
+        let dm = AIDungeonMaster::new(config);
+        let prompt = dm.build_prompt(&game, "I open the door").await;
+
+        assert!(dm.estimate_tokens(&prompt).await <= limit);
+        assert!(!prompt.contains("player turn 0"));
+        assert!(prompt.contains("dm turn 4"));
+        assert!(prompt.ends_with(">>> PLAYER: I open the door\n\n>>> DM (YOU):"));
+    }
+
+    #[tokio::test]
+    async fn test_prompt_keeps_short_conversation() {
+        use crate::game::character::{Character, Special};
+
+        let mut game = GameState::new(Character::new("Tester".to_string(), Special::new()));
+        game.conversation.add_player_turn("first words".to_string());
+
+        let dm = AIDungeonMaster::new(crate::config::Config::default().llama);
+        let prompt = dm.build_prompt(&game, "I wait").await;
+
+        assert!(prompt.contains("first words"));
+    }
+
+    #[tokio::test]
+    async fn test_connection_reports_server_still_loading() {
+        use std::io::{BufRead, BufReader, Write};
+
+        for (status, ready) in [("503 Service Unavailable", false), ("200 OK", true)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = BufReader::new(socket.try_clone().unwrap());
+                for line in request.lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    status
+                )
+                .unwrap();
+            });
+
+            let mut config = crate::config::Config::default().llama;
+            config.server_url = format!("http://{}", address);
+            let result = AIDungeonMaster::new(config).test_connection().await;
+
+            server.join().unwrap();
+            assert_eq!(result.is_ok(), ready, "{}", status);
+        }
     }
 }

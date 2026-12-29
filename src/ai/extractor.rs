@@ -26,7 +26,11 @@ struct ExtractionResponse {
 }
 
 /// Extracted entities from AI narrative
+///
+/// The model may leave out a category it found nothing for, so a missing list
+/// counts as empty instead of discarding the others.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ExtractedEntities {
     pub locations: Vec<ExtractedLocation>,
     pub npcs: Vec<ExtractedNPC>,
@@ -193,17 +197,15 @@ Output JSON:"#,
     /// Parse extraction response
     pub fn parse_extraction(&self, content: &str) -> Result<ExtractedEntities> {
         // Try to find JSON in the response
-        let json_str = if let Some(start) = content.find('{') {
-            if let Some(end) = content.rfind('}') {
-                &content[start..=end]
-            } else {
-                content
-            }
-        } else {
-            content
+        let json_str = match content.find('{') {
+            Some(start) => &content[start..],
+            None => content,
         };
 
-        serde_json::from_str(json_str).map_err(|e| {
+        // Read only the first JSON object: the model often keeps going after it
+        // (more examples, comments), and that text may contain braces too
+        let mut deserializer = serde_json::Deserializer::from_str(json_str);
+        ExtractedEntities::deserialize(&mut deserializer).map_err(|e| {
             anyhow!(
                 "Failed to parse extraction JSON: {}. Content: {}",
                 e,
@@ -216,7 +218,8 @@ Output JSON:"#,
     pub async fn test_connection(&self) -> Result<()> {
         let url = format!("{}/health", self.server_url);
 
-        self.client
+        let response = self
+            .client
             .get(&url)
             .timeout(Duration::from_secs(10))
             .send()
@@ -227,6 +230,15 @@ Output JSON:"#,
                     self.server_url
                 )
             })?;
+
+        // llama-server answers 503 while the model is still loading
+        if !response.status().is_success() {
+            return Err(anyhow!(
+                "Extraction AI at {} is not ready: {}",
+                self.server_url,
+                response.status()
+            ));
+        }
 
         Ok(())
     }
@@ -358,6 +370,20 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_extraction_with_missing_category() {
+        let extractor = ExtractionAI::new("http://localhost:8081".to_string());
+
+        let json = r#"{
+            "npcs": [{"name": "Marcus", "role": "trader", "personality": ["gruff"], "location": null}]
+        }"#;
+
+        let entities = extractor.parse_extraction(json).unwrap();
+        assert_eq!(entities.npcs.len(), 1);
+        assert!(entities.locations.is_empty());
+        assert!(entities.events.is_empty());
+    }
+
+    #[test]
     fn test_parse_extraction_with_embedded_json() {
         let extractor = ExtractionAI::new("http://localhost:8081".to_string());
 
@@ -373,6 +399,35 @@ mod tests {
         assert_eq!(entities.locations.len(), 1);
         assert_eq!(entities.locations[0].name, "Vault 101");
         assert_eq!(entities.locations[0].location_type, "vault");
+    }
+
+    #[test]
+    fn test_parse_extraction_ignores_text_with_braces_after_json() {
+        let extractor = ExtractionAI::new("http://localhost:8081".to_string());
+
+        // Completion models carry on with another example after the answer
+        let content = r#"{
+            "locations": [{"name": "Megaton", "description": "Town {walled}", "location_type": "settlement"}],
+            "npcs": [],
+            "events": []
+        }
+
+        Example 3:
+        Output:
+        {"locations": [], "npcs": [], "events": []}"#;
+
+        let entities = extractor.parse_extraction(content).unwrap();
+        assert_eq!(entities.locations.len(), 1);
+        assert_eq!(entities.locations[0].name, "Megaton");
+    }
+
+    #[test]
+    fn test_parse_extraction_closing_brace_before_opening() {
+        let extractor = ExtractionAI::new("http://localhost:8081".to_string());
+
+        // Stray brace, then an answer cut off by n_predict: no '}' after the '{'
+        let result = extractor.parse_extraction(r#"} {"locations": ["#);
+        assert!(result.is_err());
     }
 
     #[test]
@@ -1028,5 +1083,33 @@ mod tests {
         assert!(summary.contains("2 location(s)"));
         assert!(summary.contains("3 NPC(s)"));
         assert!(summary.contains("1 event(s)"));
+    }
+
+    #[tokio::test]
+    async fn test_connection_reports_server_still_loading() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = BufReader::new(socket.try_clone().unwrap());
+            for line in request.lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(
+                socket,
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        });
+
+        let extractor = ExtractionAI::new(format!("http://{}", address));
+        let error = extractor.test_connection().await.unwrap_err();
+
+        server.join().unwrap();
+        assert!(error.to_string().contains("not ready"));
     }
 }

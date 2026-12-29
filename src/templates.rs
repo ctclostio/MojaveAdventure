@@ -8,14 +8,43 @@ use once_cell::sync::Lazy;
 use serde::Serialize;
 use tera::Tera;
 
+/// Copies of the templates built into the program, for when it is started from a
+/// directory without a `templates/` folder
+const BUILT_IN_TEMPLATES: [(&str, &str); 3] = [
+    ("context.tera", include_str!("../templates/context.tera")),
+    (
+        "extractor.tera",
+        include_str!("../templates/extractor.tera"),
+    ),
+    (
+        "system_prompt.tera",
+        include_str!("../templates/system_prompt.tera"),
+    ),
+];
+
 /// Global template engine instance
-static TEMPLATES: Lazy<Tera> = Lazy::new(|| match Tera::new("templates/**/*.tera") {
+static TEMPLATES: Lazy<Tera> = Lazy::new(|| match load_templates("templates/**/*.tera") {
     Ok(t) => t,
     Err(e) => {
         eprintln!("Template parsing error: {}", e);
         panic!("Failed to initialize template engine");
     }
 });
+
+/// Load the templates matching `glob`, using the built-in copy of any that are missing
+fn load_templates(glob: &str) -> tera::Result<Tera> {
+    // A glob that matches nothing is not an error for Tera
+    let mut tera = Tera::new(glob)?;
+
+    for (name, content) in BUILT_IN_TEMPLATES {
+        let found = tera.get_template_names().any(|loaded| loaded == name);
+        if !found {
+            tera.add_raw_template(name, content)?;
+        }
+    }
+
+    Ok(tera)
+}
 
 /// Character context for templates
 #[derive(Serialize)]
@@ -124,6 +153,20 @@ mod tests {
         let prompt = result.unwrap();
         assert!(prompt.contains("Dungeon Master"));
         assert!(prompt.contains("Fallout universe"));
+    }
+
+    #[test]
+    fn test_templates_available_without_template_folder() {
+        let tera = load_templates("no-such-folder/**/*.tera").unwrap();
+
+        let mut context = tera::Context::new();
+        context.insert("conversation_history", &["Player: I open the door"]);
+        let rendered = tera.render("context.tera", &context).unwrap();
+        assert!(rendered.contains("Player: I open the door"));
+
+        for (name, _) in BUILT_IN_TEMPLATES {
+            assert!(tera.get_template_names().any(|loaded| loaded == name));
+        }
     }
 
     #[test]

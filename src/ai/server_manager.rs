@@ -5,7 +5,7 @@
 
 use crate::error::GameError;
 use anyhow::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::Duration;
 use tokio::time::sleep;
@@ -17,7 +17,7 @@ pub struct ServerConfig {
     pub executable: PathBuf,
     /// Path to the model file
     pub model_path: PathBuf,
-    /// Port number to run on
+    /// Port number to run on if `url` does not name one
     pub port: u16,
     /// Context size for the model
     pub ctx_size: usize,
@@ -34,7 +34,7 @@ pub struct ServerConfig {
     pub flash_attention: bool,
     /// Enable continuous batching for better throughput
     pub continuous_batching: bool,
-    /// Keep KV cache in VRAM (faster but uses more VRAM)
+    /// Keep the KV cache in system RAM instead of VRAM (slower, but uses less VRAM)
     pub no_kv_offload: bool,
     /// Memory-map the model file for faster loading
     pub mmap: bool,
@@ -48,6 +48,16 @@ pub struct ServerConfig {
     pub cache_type_k: String,
     /// KV cache quantization type for V (q8_0, q4_0, f16, f32)
     pub cache_type_v: String,
+}
+
+impl ServerConfig {
+    /// Port the game will talk to: the one in `url`, so that both sides agree
+    fn listen_port(&self) -> u16 {
+        reqwest::Url::parse(&self.url)
+            .ok()
+            .and_then(|url| url.port())
+            .unwrap_or(self.port)
+    }
 }
 
 /// Manages AI server processes
@@ -77,7 +87,10 @@ impl ServerManager {
         // Start narrative server if configured
         if let Some(config) = &self.narrative_config {
             if !self.is_server_running(&config.url).await {
-                tracing::info!("Starting narrative AI server on port {}", config.port);
+                tracing::info!(
+                    "Starting narrative AI server on port {}",
+                    config.listen_port()
+                );
                 self.narrative_process = Some(self.start_server(config)?);
             } else {
                 tracing::info!("Narrative AI server already running at {}", config.url);
@@ -87,7 +100,10 @@ impl ServerManager {
         // Start extraction server if configured
         if let Some(config) = &self.extraction_config {
             if !self.is_server_running(&config.url).await {
-                tracing::info!("Starting extraction AI server on port {}", config.port);
+                tracing::info!(
+                    "Starting extraction AI server on port {}",
+                    config.listen_port()
+                );
                 self.extraction_process = Some(self.start_server(config)?);
             } else {
                 tracing::info!("Extraction AI server already running at {}", config.url);
@@ -133,7 +149,7 @@ impl ServerManager {
         let log_dir = current_dir.join("llama-cpp");
         std::fs::create_dir_all(&log_dir).ok();
 
-        let log_file_name = format!("server-{}.log", config.port);
+        let log_file_name = format!("server-{}.log", config.listen_port());
         let log_path = log_dir.join(log_file_name);
 
         let log_file = std::fs::OpenOptions::new()
@@ -142,12 +158,35 @@ impl ServerManager {
             .open(&log_path)
             .map_err(|e| GameError::AIConnectionError(format!("Failed to open log file: {}", e)))?;
 
+        let child = Self::build_command(config, &executable, &model_path)
+            .stdout(log_file.try_clone().unwrap())
+            .stderr(log_file)
+            .spawn()
+            .map_err(|e| {
+                GameError::AIConnectionError(format!(
+                    "Failed to start {} server: {}. Make sure llama-server exists at {:?}",
+                    config.name, e, executable
+                ))
+            })?;
+
+        tracing::info!(
+            "Started {} server (PID: {}) - logs: {:?}",
+            config.name,
+            child.id(),
+            log_path
+        );
+
+        Ok(child)
+    }
+
+    /// Build the llama-server command line for a configuration
+    fn build_command(config: &ServerConfig, executable: &Path, model_path: &Path) -> Command {
         // Build command with required parameters
-        let mut cmd = Command::new(&executable);
+        let mut cmd = Command::new(executable);
         cmd.arg("-m")
-            .arg(&model_path)
+            .arg(model_path)
             .arg("--port")
-            .arg(config.port.to_string())
+            .arg(config.listen_port().to_string())
             .arg("-c")
             .arg(config.ctx_size.to_string())
             .arg("--threads")
@@ -168,18 +207,22 @@ impl ServerManager {
         if config.continuous_batching {
             cmd.arg("--cont-batching");
             speedhacks.push("cont-batch");
+        } else {
+            // On by default in llama.cpp, so it has to be turned off explicitly
+            cmd.arg("--no-cont-batching");
         }
 
-        // Keep KV cache in VRAM (faster inference, uses more VRAM)
+        // Keep KV cache out of VRAM (slower inference, uses less VRAM)
         if config.no_kv_offload {
             cmd.arg("--no-kv-offload");
-            speedhacks.push("no-kv-offload");
         }
 
         // Memory-map is enabled by default in modern llama.cpp
         // No need to pass --mmap flag (it's not supported in newer versions)
         if config.mmap {
             speedhacks.push("mmap(default)");
+        } else {
+            cmd.arg("--no-mmap");
         }
 
         // Lock model in RAM to prevent swapping
@@ -213,106 +256,101 @@ impl ServerManager {
             speedhacks.join(", ")
         );
 
-        let child = cmd
-            .stdout(log_file.try_clone().unwrap())
-            .stderr(log_file)
-            .spawn()
-            .map_err(|e| {
-                GameError::AIConnectionError(format!(
-                    "Failed to start {} server: {}. Make sure llama-server exists at {:?}",
-                    config.name, e, executable
-                ))
-            })?;
-
-        tracing::info!(
-            "Started {} server (PID: {}) - logs: {:?}",
-            config.name,
-            child.id(),
-            log_path
-        );
-
-        Ok(child)
+        cmd
     }
 
     /// Check if a server is responding at the given URL
     async fn is_server_running(&self, url: &str) -> bool {
+        Self::health_status(url)
+            .await
+            .is_some_and(|status| status.is_success())
+    }
+
+    /// Status of the health endpoint, or None if nothing answers at the URL
+    async fn health_status(url: &str) -> Option<reqwest::StatusCode> {
         let health_url = format!("{}/health", url);
         let client = reqwest::Client::new();
 
-        match client
+        client
             .get(&health_url)
             .timeout(Duration::from_secs(2))
             .send()
             .await
-        {
-            Ok(response) => response.status().is_success(),
-            Err(_) => false,
-        }
+            .ok()
+            .map(|response| response.status())
     }
 
     /// Wait for all started servers to be ready to accept requests
-    async fn wait_for_servers_ready(&self) -> Result<()> {
+    async fn wait_for_servers_ready(&mut self) -> Result<()> {
         let max_wait = Duration::from_secs(60); // Wait up to 60 seconds
         let check_interval = Duration::from_secs(2);
         let start = std::time::Instant::now();
 
         // Determine which servers we need to wait for
-        let mut servers_to_check = Vec::new();
+        let mut waiting: Vec<(&ServerConfig, &mut Child)> = Vec::new();
 
-        if self.narrative_process.is_some() {
-            if let Some(config) = &self.narrative_config {
-                servers_to_check.push((&config.url, &config.name));
-            }
+        if let (Some(config), Some(process)) = (&self.narrative_config, &mut self.narrative_process)
+        {
+            waiting.push((config, process));
         }
 
-        if self.extraction_process.is_some() {
-            if let Some(config) = &self.extraction_config {
-                servers_to_check.push((&config.url, &config.name));
-            }
+        if let (Some(config), Some(process)) =
+            (&self.extraction_config, &mut self.extraction_process)
+        {
+            waiting.push((config, process));
         }
 
-        if servers_to_check.is_empty() {
-            return Ok(());
-        }
+        let mut exited_servers: Vec<&str> = Vec::new();
 
-        let mut ready_servers = vec![false; servers_to_check.len()];
-
-        while start.elapsed() < max_wait {
+        while !waiting.is_empty() && start.elapsed() < max_wait {
             // Check each server
-            for (i, (url, name)) in servers_to_check.iter().enumerate() {
-                if !ready_servers[i] && self.is_server_running(url).await {
-                    tracing::info!("{} server is ready", name);
-                    ready_servers[i] = true;
+            let mut still_waiting = Vec::new();
+            for (config, process) in waiting {
+                let exited = matches!(process.try_wait(), Ok(Some(_)));
+
+                match Self::health_status(&config.url).await {
+                    Some(status) if status.is_success() => {
+                        tracing::info!("{} server is ready", config.name);
+                    }
+                    // Our process is gone and nobody else is loading a model at that URL
+                    None if exited => {
+                        tracing::error!("{} server exited during startup", config.name);
+                        exited_servers.push(&config.name);
+                    }
+                    _ => still_waiting.push((config, process)),
                 }
             }
+            waiting = still_waiting;
 
-            // If all servers are ready, we're done
-            if ready_servers.iter().all(|&ready| ready) {
-                tracing::info!("All AI servers are ready");
-                return Ok(());
+            if !waiting.is_empty() {
+                sleep(check_interval).await;
             }
+        }
 
-            sleep(check_interval).await;
+        if !exited_servers.is_empty() {
+            return Err(GameError::AIConnectionError(format!(
+                "Servers exited during startup: {:?}. Check that model files exist and see the server-<port>.log files in llama-cpp/.",
+                exited_servers
+            ))
+            .into());
         }
 
         // Check which servers failed to start
-        let failed_servers: Vec<&str> = servers_to_check
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (_, name))| {
-                if !ready_servers[i] {
-                    Some(name.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect();
+        if !waiting.is_empty() {
+            let failed_servers: Vec<&str> = waiting
+                .iter()
+                .map(|(config, _)| config.name.as_str())
+                .collect();
 
-        Err(GameError::AIConnectionError(format!(
-            "Timeout waiting for servers to start: {:?}. Check that model files exist and llama-server is compatible.",
-            failed_servers
-        ))
-        .into())
+            return Err(GameError::AIConnectionError(format!(
+                "Timeout waiting for servers to start: {:?}. Check that model files exist and llama-server is compatible.",
+                failed_servers
+            ))
+            .into());
+        }
+
+        tracing::info!("All AI servers are ready");
+        Ok(())
     }
 
     /// Stop all running servers
@@ -332,5 +370,85 @@ impl ServerManager {
 impl Drop for ServerManager {
     fn drop(&mut self) {
         self.stop_servers();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(url: &str) -> ServerConfig {
+        ServerConfig {
+            executable: PathBuf::from("llama-server"),
+            model_path: PathBuf::from("model.gguf"),
+            port: 8080,
+            ctx_size: 8192,
+            threads: 8,
+            gpu_layers: 99,
+            url: url.to_string(),
+            name: "Test AI".to_string(),
+            flash_attention: true,
+            continuous_batching: true,
+            no_kv_offload: false,
+            mmap: true,
+            mlock: false,
+            batch_size: 2048,
+            ubatch_size: 512,
+            cache_type_k: "q8_0".to_string(),
+            cache_type_v: "q8_0".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_listen_port_follows_url() {
+        assert_eq!(test_config("http://localhost:9090").listen_port(), 9090);
+        assert_eq!(test_config("http://localhost").listen_port(), 8080);
+        assert_eq!(test_config("not a url").listen_port(), 8080);
+    }
+
+    #[test]
+    fn test_command_turns_off_llama_defaults() {
+        let args = |config: &ServerConfig| -> Vec<String> {
+            ServerManager::build_command(config, &config.executable, &config.model_path)
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        let has = |args: &[String], flag: &str| args.iter().any(|arg| arg == flag);
+
+        let mut config = test_config("http://localhost:8080");
+        let enabled = args(&config);
+        assert!(has(&enabled, "--cont-batching"));
+        assert!(!has(&enabled, "--no-cont-batching"));
+        assert!(!has(&enabled, "--no-mmap"));
+
+        config.mmap = false;
+        config.continuous_batching = false;
+        let disabled = args(&config);
+        assert!(has(&disabled, "--no-mmap"));
+        assert!(has(&disabled, "--no-cont-batching"));
+        assert!(!has(&disabled, "--cont-batching"));
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_wait_stops_when_server_exits() {
+        // A port nothing listens on: bound once to reserve a free one, then released
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let config = test_config(&format!("http://127.0.0.1:{}", port));
+
+        let mut manager = ServerManager::new(Some(config), None);
+        let mut process = Command::new("false").spawn().unwrap();
+        process.wait().unwrap();
+        manager.narrative_process = Some(process);
+
+        let start = std::time::Instant::now();
+        let error = manager.wait_for_servers_ready().await.unwrap_err();
+
+        assert!(error.to_string().contains("exited during startup"));
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 }
