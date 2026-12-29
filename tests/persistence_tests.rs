@@ -22,7 +22,7 @@ fn test_save_and_load_basic_game_state() {
     // Load
     let load_result = persistence::load_from_file(filename);
     assert!(
-        save_result.is_ok(),
+        load_result.is_ok(),
         "Load should succeed: {:?}",
         load_result.err()
     );

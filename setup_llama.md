@@ -12,12 +12,9 @@
 git clone https://github.com/ggerganov/llama.cpp
 cd llama.cpp
 
-# Windows (requires CMake and Visual Studio)
+# Requires CMake and a C++ compiler (Visual Studio on Windows)
 cmake -B build
 cmake --build build --config Release
-
-# Linux/Mac
-make
 ```
 
 ## Step 2: Download a Model
@@ -46,16 +43,16 @@ Save to: `C:\llama.cpp\models\` (or anywhere you prefer)
 cd C:\llama.cpp
 
 # Run the server (adjust paths as needed)
-.\llama-server.exe -m ".\models\mistral-7b-instruct-v0.2.Q4_K_M.gguf" --port 8080 -c 2048 --threads 4
+.\llama-server.exe -m ".\models\mistral-7b-instruct-v0.2.Q4_K_M.gguf" --port 8080 -c 8192 --threads 4
 
 # With GPU (if you have NVIDIA GPU and CUDA-enabled build):
-.\llama-server.exe -m ".\models\mistral-7b-instruct-v0.2.Q4_K_M.gguf" --port 8080 -c 2048 --n-gpu-layers 35
+.\llama-server.exe -m ".\models\mistral-7b-instruct-v0.2.Q4_K_M.gguf" --port 8080 -c 8192 --n-gpu-layers 35
 ```
 
 ### Linux/Mac:
 ```bash
 cd ~/llama.cpp
-./llama-server -m ./models/mistral-7b-instruct-v0.2.Q4_K_M.gguf --port 8080 -c 2048 --threads 4
+./build/bin/llama-server -m ./models/mistral-7b-instruct-v0.2.Q4_K_M.gguf --port 8080 -c 8192 --threads 4
 ```
 
 ## Step 4: Verify Server is Running
@@ -85,17 +82,17 @@ cargo run --release
 ### "Address already in use"
 Another program is using port 8080. Change to a different port:
 ```bash
-# Use port 8081 instead
-llama-server.exe ... --port 8081
+# Use port 8090 instead (8081 is the extraction AI's port)
+llama-server.exe ... --port 8090
 
 # Update config.toml:
-server_url = "http://localhost:8081"
+server_url = "http://localhost:8090"
 ```
 
 ### Server crashes/OOM
 Your model is too large for available RAM:
 - Download a smaller quantization (Q4_K_M instead of Q5_K_M)
-- Reduce context size: `-c 1024` instead of `-c 2048`
+- Reduce context size: `-c 4096` instead of `-c 8192` (the game's prompt does not fit in much less)
 - Use a smaller model (7B instead of 13B)
 
 ### Slow responses (>10 seconds)
@@ -114,13 +111,13 @@ Your model is too large for available RAM:
 ### For Best DM Experience:
 ```bash
 # Balanced - Good quality, reasonable speed
-llama-server.exe -m mistral-7b-instruct.Q4_K_M.gguf --port 8080 -c 2048 --threads 8
+llama-server.exe -m mistral-7b-instruct.Q4_K_M.gguf --port 8080 -c 8192 --threads 8
 
 # Fast - Lower quality, very fast
-llama-server.exe -m mistral-7b-instruct.Q4_K_S.gguf --port 8080 -c 1536 --threads 8
+llama-server.exe -m mistral-7b-instruct.Q4_K_S.gguf --port 8080 -c 4096 --threads 8
 
 # Quality - Best responses, slower
-llama-server.exe -m mistral-7b-instruct.Q6_K.gguf --port 8080 -c 2048 --threads 8 --n-gpu-layers 35
+llama-server.exe -m mistral-7b-instruct.Q6_K.gguf --port 8080 -c 8192 --threads 8 --n-gpu-layers 35
 ```
 
 ### Recommended config.toml settings:
@@ -147,13 +144,7 @@ max_tokens = 300
 4. If you get a response, it's working!
 5. Run the Fallout DnD game
 
-## Alternative: Using Ollama (Even Easier!)
+## Ollama
 
-If llama.cpp is too complex, use Ollama:
-
-1. Download from: https://ollama.ai/
-2. Install and run: `ollama run mistral`
-3. In another terminal: `ollama serve`
-4. The game should auto-detect Ollama!
-
-Note: You'll need to adjust the AI module for Ollama's API format, or use llama.cpp which is directly supported.
+Ollama does not work with the game as it is: its API differs from llama.cpp's `/completion`
+endpoint, so the AI module in `src/ai/` would have to be changed first.

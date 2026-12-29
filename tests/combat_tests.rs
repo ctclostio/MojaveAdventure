@@ -426,15 +426,16 @@ fn test_attack_roll_critical_hits() {
     let mut criticals = 0;
 
     // Run many attacks to get some criticals (nat 20)
-    for _ in 0..100 {
+    for _ in 0..1000 {
         let (_hit, critical) = attack_roll(10, 10);
         if critical {
             criticals += 1;
         }
     }
 
-    assert!(criticals > 0, "Should get some critical hits in 100 rolls");
-    assert!(criticals < 20, "Criticals should be rare (~5% of rolls)");
+    // 50 expected; with only 100 rolls, one run in 170 has no critical at all
+    assert!(criticals > 0, "Should get some critical hits in 1000 rolls");
+    assert!(criticals < 200, "Criticals should be rare (~5% of rolls)");
 }
 
 #[test]

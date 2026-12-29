@@ -152,47 +152,19 @@ overhead, but provides better memory efficiency in practice.
 
 ---
 
-### 4. Moka Cache for AI Responses
+### 4. Moka Caches for Prompt Building
 
-**Impact:** 10-50x speedup for repeated queries
+**Impact:** Skips repeated work when a prompt is built. AI responses are not cached, so
+the same question asked twice takes the model just as long.
 
-**Implementation:**
-```rust
-// ai/cache.rs
-use moka::future::Cache;
-
-pub struct ResponseCache {
-    cache: Cache<String, String>,
-}
-
-impl ResponseCache {
-    pub fn new() -> Self {
-        let cache = Cache::builder()
-            .max_capacity(100)
-            .time_to_live(Duration::from_secs(3600))
-            .build();
-
-        ResponseCache { cache }
-    }
-}
-```
+**Implementation:** `src/ai/cache.rs`
+- `TokenCache`: text → token count (10,000 entries, 5 minutes)
+- `WorldbookCache`: hash of the worldbook → its context text (1,000 entries, 2 minutes)
 
 **How it works:**
-1. Hash the prompt
-2. Check cache for existing response
-3. If hit: Return cached response (< 1ms)
-4. If miss: Query llama.cpp, cache result
-
-**Benefits:**
-- Repeated questions: instant responses
-- Reduced load on llama.cpp
-- TTL ensures fresh content (1 hour default)
-- Size limit prevents unbounded growth (100 entries)
-
-**Performance:**
-- Cache hit: < 1ms
-- Cache miss: 1-5 seconds (depends on llama.cpp)
-- **50x faster** for repeated queries
+1. Look the key up in the cache
+2. If hit: use the stored value
+3. If miss: compute it, then store it
 
 ---
 
@@ -423,11 +395,8 @@ cargo bench
 # Run specific benchmark
 cargo bench --bench combat_benchmarks
 
-# Save results for comparison
-cargo bench -- --save-baseline phase6
-
-# Compare against baseline
-cargo bench -- --baseline phase6
+# Keep the results to compare with a later run (divan has no baselines)
+cargo bench > before.txt
 ```
 
 **Divan features:**
@@ -564,14 +533,14 @@ pub fn get_visible_messages(&self) -> SmallVec<[&LogMessage; 32]> {
 | **mimalloc** | 5-6x allocation speedup | Phase 3 |
 | **SmallVec** | 80%+ heap elimination (combat) | Phase 3 |
 | **SmartString** | Reduced memory footprint | Phase 3 |
-| **Moka cache** | 10-50x speedup (AI) | Phase 3 |
+| **Moka cache** | Reuses token counts and worldbook text | Phase 3 |
 | **Cow (resolve_stat_modifiers)** | 7.8x faster (common case) | Phase 6 |
 | **tiktoken-rs** | Accurate token counting | Phase 1 |
 
 ### Overall Impact
 
 - **Combat**: 2-3% reduction in overhead
-- **AI**: 10-50x faster for repeated queries
+- **AI**: less repeated work when building prompts
 - **Memory**: Reduced heap pressure by ~30%
 - **Allocations**: 5-6x faster with mimalloc
 

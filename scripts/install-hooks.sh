@@ -2,8 +2,12 @@
 # Install git hooks for this repository
 # Run this script after cloning: ./scripts/install-hooks.sh
 
-HOOKS_DIR=".git/hooks"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+set -e
+
+# Work from the repository root, wherever the script was started
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+HOOKS_DIR="$(git rev-parse --git-path hooks)"
+mkdir -p "$HOOKS_DIR"
 
 echo "Installing git hooks..."
 

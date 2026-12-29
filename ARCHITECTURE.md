@@ -94,7 +94,7 @@ The game module is the heart of the application, containing all core gameplay me
 - Event history
 - Serialization/deserialization for saves
 
-**`items.rs`** - Item System
+**`items/`** - Item System
 - Weapons (melee, ranged, energy)
 - Armor (damage reduction)
 - Consumables (healing, buffs)
@@ -119,10 +119,12 @@ The game module is the heart of the application, containing all core gameplay me
 - Path traversal protection
 - Save directory management
 
-**`handlers.rs`** - Command Processing
-- User input parsing
+**`tui_game_loop.rs`** - Main Loop and Command Processing
+- Keyboard and command handling
 - Action execution (attack, use item, inventory)
-- State transitions
+- Starts AI streaming and background extraction
+
+**`handlers.rs`** - Re-exports for `main.rs`
 
 ---
 
@@ -140,17 +142,18 @@ Integrates with local llama.cpp server for dynamic storytelling.
 - Token counting with tiktoken-rs
 - Tera template rendering
 
-**`extractor.rs`** - Command Extraction
-- Parses AI responses for game commands
-- Extracts combat triggers: `[COMBAT: enemy_type, level]`
-- Extracts item grants: `[ITEM: item_name]`
-- Extracts location updates: `[LOCATION: location_name]`
-- Uses regex for robust parsing
+**`extractor.rs`** - Entity Extraction
+- Sends the narrative to the extraction AI (port 8081)
+- Parses its JSON answer into locations, NPCs and events
+- Converts them to worldbook entries
 
-**`cache.rs`** - Response Caching
-- Moka-based async cache
-- 10-50x speedup for repeated queries
+**`cache.rs`** - Prompt Caches
+- Moka-based async caches for token counts and worldbook context
+- AI responses themselves are not cached
 - TTL and size limits
+
+**`server_manager.rs`** - llama-server Processes
+- Starts both servers when `auto_start` is set, waits for `/health`, stops them on exit
 
 ---
 
@@ -162,7 +165,7 @@ Provides the retro Fallout-inspired terminal interface using Ratatui.
 #### Key Components:
 
 **`app.rs`** - Application State
-- App state machine (MainMenu, CharacterCreation, Gameplay, etc.)
+- View modes (Normal, Inventory, Stats, Worldbook, Combat, Equipment, GameOver)
 - Log message queue
 - Input buffer management
 - Frame update logic
@@ -238,7 +241,7 @@ User Types Command
       ↓
 EventHandler captures input
       ↓
-App.handle_input() processes
+tui_game_loop::handle_key_event() processes
       ↓
 ┌─────────────────────────────┐
 │   Command Type Detection    │
@@ -261,7 +264,7 @@ UI re-renders
 ```
 Player Action ("I explore the ruins")
       ↓
-AIDungeonMaster.generate_response()
+AIDungeonMaster.generate_response_stream()
       ↓
 Build prompt with context:
   • Character stats (HP, SPECIAL, skills)
@@ -273,18 +276,12 @@ Build prompt with context:
       ↓
 HTTP POST to llama.cpp
       ↓
-Receive AI response
+Receive tokens and display them as they arrive
       ↓
-Extractor.extract_commands()
-      ↓
-Parse and execute commands:
-  • [COMBAT: raider, 3] → Start combat
-  • [ITEM: Stimpak] → Add to inventory
-  • [LOCATION: Ruins] → Update worldbook
-      ↓
-Update GameState
-      ↓
-Display narrative + execute commands
+When the response is complete:
+  • Skill check requested? → Roll it and ask the AI to narrate the outcome
+  • In the background: ExtractionAI.extract_entities() → JSON with
+    locations, NPCs and events → Update worldbook
       ↓
 UI updates
 ```
@@ -301,8 +298,8 @@ CombatState.start_combat(enemies)
 ├─────────────────────────────┤
 │ 1. Player turn (AP-based)   │
 │    • Attack (costs AP)      │
-│    • Use item (costs AP)    │
-│    • Run (costs AP)         │
+│    • Use item               │
+│    • Run (60% chance)       │
 │                             │
 │ 2. Enemy turns              │
 │    • Each enemy attacks     │
@@ -333,11 +330,11 @@ Serialize GameState to JSON
       ↓
 Validate filename (prevent path traversal)
       ↓
-Write to saves/my_game.json
+Write to saves/my_game.json (through a temporary file)
       ↓
 Success confirmation
 
-User: "load my_game"
+Main menu: "Load Game" → choose a save
       ↓
 persistence::load_from_file()
       ↓
@@ -361,9 +358,7 @@ main.rs
   ├── config.rs (Config loading)
   ├── tui/
   │   ├── app.rs
-  │   │   ├── game/ (GameState, handlers)
-  │   │   ├── ai/ (AIDungeonMaster)
-  │   │   └── tui/ui.rs (rendering)
+  │   │   └── game/ (GameState)
   │   ├── ui.rs
   │   │   ├── theme.rs
   │   │   ├── combat_display.rs
@@ -375,23 +370,24 @@ main.rs
   │   ├── character.rs
   │   ├── combat.rs
   │   ├── worldbook.rs
-  │   ├── items.rs
+  │   ├── items/
   │   ├── rolls.rs
   │   ├── story_manager.rs
   │   ├── conversation.rs
   │   ├── persistence.rs
-  │   └── handlers.rs
+  │   └── tui_game_loop.rs
   └── ai/
       ├── mod.rs (AIDungeonMaster)
       ├── extractor.rs
-      └── cache.rs
+      ├── cache.rs
+      └── server_manager.rs
 ```
 
 ### Key Relationships:
 
 1. **TUI → Game**: TUI layer depends on game logic but not vice versa
 2. **Game → AI**: Game calls AI for DM responses, but game logic is independent
-3. **Handlers → Everything**: Handlers orchestrate between TUI, game, and AI
+3. **Game loop → Everything**: `tui_game_loop.rs` orchestrates between TUI, game, and AI
 4. **Persistence → GameState**: Persistence only depends on GameState serialization
 5. **AI → Game**: AI needs game state for context, but doesn't modify it directly
 
@@ -402,18 +398,17 @@ main.rs
 ### 1. State Machine Pattern
 **Location:** `tui/app.rs`
 
-The TUI uses an explicit state machine for screen transitions:
+The TUI uses an explicit view mode for screen transitions:
 
 ```rust
-pub enum AppState {
-    MainMenu,
-    CharacterCreation,
-    Gameplay,
-    Combat,
+pub enum ViewMode {
+    Normal,
     Inventory,
-    WorldbookViewer,
-    SettingsEditor,
-    Exiting,
+    Stats,
+    Worldbook,
+    Combat,
+    Equipment,
+    GameOver,
 }
 ```
 
@@ -430,7 +425,7 @@ Save/load operations are abstracted:
 ```rust
 pub fn save_to_file(game: &GameState, name: &str) -> Result<()>
 pub fn load_from_file(name: &str) -> Result<GameState>
-pub fn list_saves() -> Vec<String>
+pub fn list_save_files() -> Vec<String>
 ```
 
 **Benefits:**
@@ -459,7 +454,7 @@ return result;
 ```
 
 **Benefits:**
-- 10-50x speedup for repeated AI queries
+- Saves repeated token counting and worldbook formatting
 - Automatic TTL expiration
 - Size limits prevent memory issues
 
@@ -469,7 +464,7 @@ return result;
 AI prompts use Tera templates:
 
 ```rust
-let template = tera.render("dm_prompt", &context)?;
+let prompt = TEMPLATES.render("context.tera", &context)?;
 ```
 
 **Benefits:**
@@ -503,7 +498,7 @@ TUI observes game state changes and re-renders:
 game.character.take_damage(10);
 
 // UI automatically reflects changes on next frame
-app.render(&mut terminal)?;
+terminal.draw(|f| tui::ui::render(f, app))?;
 ```
 
 **Benefits:**
@@ -540,7 +535,7 @@ app.render(&mut terminal)?;
 **1. Moka Cache (AI Layer)**
 - Async cache with TTL
 - Size limits prevent unbounded growth
-- 10-50x speedup for repeated queries
+- Holds token counts and worldbook context, not AI responses
 
 **2. OnceLock for Singletons**
 - Thread-safe lazy initialization
@@ -585,7 +580,7 @@ app.render(&mut terminal)?;
 
 - **insta**: Snapshot testing for complex outputs
 - **proptest**: Property-based testing for invariants
-- **serial_test**: Serialize tests that share resources
+- **tempfile**: Gives each test its own temporary folder
 - **divan**: Fast benchmarking with allocation tracking
 
 ---
@@ -605,11 +600,8 @@ starting_level = 1
 starting_caps = 500
 permadeath = false
 autosave_interval = 5
-
-[ui]
-theme = "fallout-green"
-animation_speed = "normal"
 ```
+See `config.toml` for the full list.
 
 Validated using **Garde** framework for declarative validation.
 
@@ -623,16 +615,15 @@ Validated using **Garde** framework for declarative validation.
 ```rust
 // Validate filename to prevent "../../../etc/passwd"
 if name.contains("..") || name.contains("/") || name.contains("\\") {
-    return Err(GameError::InvalidSaveName);
+    return Err(GameError::PathTraversalError(format!("Invalid save name: {}", name)));
 }
 ```
 
 ### Input Sanitization
 **Location:** `validation.rs`, `validation_garde.rs`
 
-- Character names: alphanumeric + spaces only
-- SPECIAL points: 1-10 range, total ≤ 40
-- Command parsing: whitelist-based
+- Character names: letters, numbers, spaces, hyphens and apostrophes
+- SPECIAL points: 1-10 range, total 40
 
 ---
 

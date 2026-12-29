@@ -711,10 +711,11 @@ fn test_worldbook_save_and_load() {
 
 #[test]
 fn test_worldbook_load_nonexistent_file() {
-    let result = Worldbook::load_from_file(Path::new("nonexistent.json"));
-    // Should either return error or empty worldbook depending on implementation
-    // Check that it doesn't panic
-    let _ = result;
+    // A missing file gives an empty worldbook, not an error
+    let worldbook = Worldbook::load_from_file(Path::new("nonexistent.json")).unwrap();
+    assert!(worldbook.locations.is_empty());
+    assert!(worldbook.npcs.is_empty());
+    assert!(worldbook.events.is_empty());
 }
 
 #[test]

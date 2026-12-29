@@ -266,13 +266,8 @@ fn test_capacity_zero() {
 
     story.add("Event 1".to_string());
 
-    // With capacity 0, the story manager might behave differently
-    // depending on implementation. It should either:
-    // 1. Not store anything (len = 0)
-    // 2. Store at least 1 item despite capacity 0
-    // This test just ensures it doesn't panic
-    // Length is usize, which is always >= 0 by definition
-    assert!(story.len() < usize::MAX);
+    // Nothing fits, so the entry is dropped again
+    assert!(story.is_empty());
 }
 
 #[test]

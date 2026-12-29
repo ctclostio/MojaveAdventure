@@ -36,7 +36,7 @@ The game will warn about missing AI but you can still play with manual combat an
 3. **Start llama server**:
    ```powershell
    cd C:\llama.cpp
-   .\llama-server.exe -m models\mistral-7b-instruct-v0.2.Q4_K_M.gguf --port 8080
+   .\llama-server.exe -m models\mistral-7b-instruct-v0.2.Q4_K_M.gguf --port 8080 -c 8192
    ```
 
 4. **In a new terminal, run the game**:
@@ -51,7 +51,7 @@ The game will warn about missing AI but you can still play with manual combat an
 1. Choose "New Game"
 2. Create your character:
    - Enter name
-   - Distribute 28 SPECIAL points
+   - Distribute 40 SPECIAL points (each stat starts at 1, use them all)
 3. Start your adventure!
 
 ### Example Actions
@@ -66,26 +66,26 @@ The game will warn about missing AI but you can still play with manual combat an
 ## Recommended SPECIAL Builds
 
 **Gunslinger:**
-- S:4 P:8 E:5 C:3 I:5 A:8 L:5
+- S:4 P:8 E:5 C:3 I:5 A:9 L:6
 - High accuracy, good AP for multiple shots
 
 **Tank:**
-- S:8 P:4 E:9 C:3 I:4 A:4 L:6
+- S:9 P:4 E:9 C:3 I:4 A:5 L:6
 - Lots of HP, strong melee
 
 **Smooth Talker:**
-- S:3 P:6 E:4 C:9 I:7 A:5 L:4
+- S:3 P:6 E:5 C:9 I:7 A:5 L:5
 - Avoid fights, negotiate, high speech
 
 **Balanced:**
-- S:5 P:5 E:6 C:5 I:6 A:5 L:6
+- S:6 P:6 E:6 C:5 I:6 A:5 L:6
 - Good at everything, master of none
 
 ## Next Steps
 
 - Read `setup_llama.md` for detailed llama.cpp configuration
 - Read `README.md` for full documentation
-- Edit `config.toml` to customize AI personality and game settings
+- Edit `config.toml` for AI and game settings, `templates/system_prompt.tera` for the AI's personality
 
 ## Troubleshooting One-Liners
 

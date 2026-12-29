@@ -45,15 +45,18 @@ fn test_regression_incremental_vs_jump_leveling() {
     // Character that levels incrementally
     let mut char_incremental =
         fallout_dnd::game::character::Character::new("Inc".to_string(), special.clone());
-    char_incremental.add_experience(1000); // Level 2
-    char_incremental.add_experience(1000); // Level 3
-    char_incremental.add_experience(1000); // Level 4
+    for _ in 0..3 {
+        char_incremental.add_experience(1000); // Level 2, 3, 4
+        char_incremental.level_up();
+    }
 
     // Character that jumps levels
     let mut char_jump = fallout_dnd::game::character::Character::new("Jump".to_string(), special);
     char_jump.add_experience(3000); // Jump to level 4
+    char_jump.level_up();
 
     // Both should have same level and HP
+    assert_eq!(char_jump.level, 4);
     assert_eq!(char_incremental.level, char_jump.level);
     assert_eq!(
         char_incremental.max_hp, char_jump.max_hp,
