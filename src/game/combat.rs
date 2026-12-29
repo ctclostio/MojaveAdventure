@@ -101,15 +101,15 @@ impl Enemy {
             damage: SmartString::from(format!("{}d6+{}", 1 + level / 3, level)),
             ap: 5 + (level as i32 / 2),
             xp_reward: level * 100,
-            skill: 30 + (level as u8 * 10).min(70), // Scales with level, caps at 70
+            skill: 30 + level.saturating_mul(10).min(70) as u8, // Scales with level, caps at 70
             strength: 5,
         }
     }
 
     pub fn raider(level: u32) -> Self {
         let mut enemy = Enemy::new(&format!("Raider (Level {})", level), level);
-        enemy.skill = 40 + (level as u8 * 8).min(80); // Raiders are better shots
-        enemy.strength = 5 + level as u8;
+        enemy.skill = 40 + level.saturating_mul(8).min(80) as u8; // Raiders are better shots
+        enemy.strength = level.saturating_add(5).min(u8::MAX as u32) as u8;
         enemy
     }
 
@@ -129,8 +129,8 @@ impl Enemy {
         enemy.max_hp = 40 + (level as i32 * 15);
         enemy.current_hp = enemy.max_hp;
         enemy.damage = SmartString::from(format!("{}d8+{}", 1 + level / 2, level * 2));
-        enemy.skill = 60 + (level as u8 * 5).min(90); // Very skilled
-        enemy.strength = 10 + level as u8; // Very strong
+        enemy.skill = 60 + level.saturating_mul(5).min(90) as u8; // Very skilled
+        enemy.strength = level.saturating_add(10).min(u8::MAX as u32) as u8; // Very strong
         enemy.armor_class = 15 + level as i32;
         enemy
     }
@@ -367,6 +367,19 @@ mod tests {
         assert!(super_mutant.max_hp > raider.max_hp);
         assert!(super_mutant.skill > raider.skill);
         assert!(super_mutant.strength > raider.strength);
+    }
+
+    #[test]
+    fn test_enemy_skill_and_strength_at_high_levels() {
+        // The scaled values pass 255 long before the caps would apply to a u8
+        for level in [26, 32, 52, 300] {
+            assert_eq!(Enemy::new("Test", level).skill, 100);
+            assert_eq!(Enemy::raider(level).skill, 120);
+            assert_eq!(Enemy::super_mutant(level).skill, 150);
+        }
+
+        assert_eq!(Enemy::raider(300).strength, 255);
+        assert_eq!(Enemy::super_mutant(300).strength, 255);
     }
 
     #[test]
