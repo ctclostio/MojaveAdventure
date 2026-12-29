@@ -116,7 +116,7 @@ impl UI {
             format!(
                 "XP: {} / {}",
                 character.experience,
-                (character.level + 1) * 1000
+                character.xp_for_next_level()
             )
             .white(),
             "║".cyan()
