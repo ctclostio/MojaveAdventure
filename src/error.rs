@@ -145,7 +145,7 @@ pub enum ConfigError {
     )]
     InvalidMaxTokens(i32),
 
-    #[error("Invalid context_window: {0}. Must be between 512 and 128000.")]
+    #[error("Invalid context_window: {0}. Must be between 512 and 131072.")]
     #[diagnostic(
         code(fallout_dnd::config::invalid_context_window),
         help(

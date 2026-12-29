@@ -6,6 +6,7 @@ Cargo.lock
 
 # Game saves
 /saves/*.json
+/saves/*.json.tmp
 
 # IDE
 .vscode/

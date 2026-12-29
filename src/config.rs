@@ -11,6 +11,10 @@ pub struct Config {
     pub game: GameConfig,
 }
 
+fn default_context_window() -> i32 {
+    8192
+}
+
 fn default_narrative_ctx_size() -> i32 {
     8192
 }
@@ -86,6 +90,7 @@ pub struct LlamaConfig {
     #[garde(range(min = 1, max = 32000))]
     pub max_tokens: i32,
     #[garde(range(min = 512, max = 131072))]
+    #[serde(default = "default_context_window")]
     pub context_window: i32,
     #[garde(range(min = 1.0, max = 2.0))]
     pub repeat_penalty: f32,
@@ -187,8 +192,8 @@ impl Config {
 
     /// Load configuration with environment variable overrides
     pub fn load_with_env() -> Result<Self, GameError> {
-        let mut config = Self::load().unwrap_or_else(|_| {
-            tracing::warn!("Failed to load config.toml, using defaults");
+        let mut config = Self::load().unwrap_or_else(|e| {
+            tracing::warn!("Failed to load config.toml, using defaults: {}", e);
             Self::default()
         });
 
@@ -300,6 +305,19 @@ mod tests {
     fn test_validate_valid_config() {
         let config = get_valid_config();
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_shipped_config_file_loads() {
+        let config: Config = toml::from_str(include_str!("../config.toml"))
+            .expect("config.toml in the repository should parse");
+        assert!(config.validate().is_ok());
+        assert_eq!(config.llama.context_window, 8192);
+        // The file's own prompt is in use, not the one-line built-in default
+        assert_ne!(
+            config.llama.system_prompt,
+            Config::default().llama.system_prompt
+        );
     }
 
     #[test]
